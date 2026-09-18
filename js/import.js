@@ -5,6 +5,7 @@ const DayOneImport = (() => {
   let _zipFile = null;      // JSZip 物件
   let _photoIndex = null;   // Map: 正規化key → zip路徑（parseZip 時一次建好）
   let _videoIndex = null;   // Map: 正規化key → zip路徑（影片，跟 _photoIndex 同一套邏輯）
+  let _source = 'dayone';   // 'dayone' | 'lifelog'：目前選的備份是哪個 App 匯出的
 
   // ── 天氣代碼 → emoji ──
   const WEATHER_EMOJI_MAP = {
@@ -61,22 +62,36 @@ const DayOneImport = (() => {
       const zip = await JSZip.loadAsync(file);
       _zipFile = zip;
 
-      // 找所有 JSON 日記檔（排除 __MACOSX 雜物）
-      const jsonPaths = Object.keys(zip.files).filter(p =>
-        p.endsWith('.json') && !p.includes('__MACOSX') && !zip.files[p].dir
+      // 有 notes.data 就是 Lifelog 備份，否則當作 Day One 匯出的 JSON
+      const lifelogNotesPath = Object.keys(zip.files).find(p =>
+        /(^|\/)notes\.data$/.test(p) && !p.includes('__MACOSX') && !zip.files[p].dir
       );
-
-      if (!jsonPaths.length) throw new Error('找不到 JSON 日記檔，請確認是否為 Day One 匯出格式');
+      _source = lifelogNotesPath ? 'lifelog' : 'dayone';
 
       let allEntries = [];
-      for (const path of jsonPaths) {
-        const text = await zip.files[path].async('text');
-        let data;
-        try { data = JSON.parse(text); } catch { continue; }
-        if (Array.isArray(data.entries)) allEntries = allEntries.concat(data.entries);
-      }
+      let lifelogInfo = null;
 
-      if (!allEntries.length) throw new Error('未找到任何日記內容，請確認 ZIP 格式正確');
+      if (lifelogNotesPath) {
+        lifelogInfo = await parseLifelog(zip, lifelogNotesPath);
+        allEntries = lifelogInfo.entries;
+        if (!allEntries.length) throw new Error('備份裡沒有可匯入的日記（已刪除的日記不會匯入）');
+      } else {
+        // 找所有 JSON 日記檔（排除 __MACOSX 雜物）
+        const jsonPaths = Object.keys(zip.files).filter(p =>
+          p.endsWith('.json') && !p.includes('__MACOSX') && !zip.files[p].dir
+        );
+
+        if (!jsonPaths.length) throw new Error('找不到日記檔，請確認是 Day One（JSON）或 Lifelog 的備份 ZIP');
+
+        for (const path of jsonPaths) {
+          const text = await zip.files[path].async('text');
+          let data;
+          try { data = JSON.parse(text); } catch { continue; }
+          if (Array.isArray(data.entries)) allEntries = allEntries.concat(data.entries);
+        }
+
+        if (!allEntries.length) throw new Error('未找到任何日記內容，請確認 ZIP 格式正確');
+      }
 
       _parsedEntries = allEntries;
 
@@ -93,7 +108,12 @@ const DayOneImport = (() => {
         // 也用完整 basename 小寫做 key（備用）
         _photoIndex.set(basename.toLowerCase(), zipPath);
       }
-      const zipImageCount = new Set(_photoIndex.values()).size; // 實際圖片檔數量
+      let zipImageCount = new Set(_photoIndex.values()).size; // 實際圖片檔數量
+      if (_source === 'lifelog') {
+        // Lifelog 備份裡還有大頭貼之類沒被日記引用的圖，只算日記真的用到、且找得到檔案的
+        zipImageCount = allEntries.reduce(
+          (n, e) => n + e.photos.filter(p => _photoIndex.has(p.identifier.toLowerCase())).length, 0);
+      }
 
       // ── 掃描 ZIP 中的實際影片檔，建立索引（跟照片同一套邏輯）──
       _videoIndex = new Map();
@@ -117,12 +137,23 @@ const DayOneImport = (() => {
       const dateFrom = dates[0] ? new Date(dates[0]).toLocaleDateString('zh-TW') : '—';
       const dateTo   = dates[dates.length - 1] ? new Date(dates[dates.length - 1]).toLocaleDateString('zh-TW') : '—';
 
+      // ── 來源提示（Lifelog 才有）──
+      let sourceHint = '';
+      if (lifelogInfo) {
+        const skipNote = lifelogInfo.skippedDeleted > 0
+          ? `（已略過 ${lifelogInfo.skippedDeleted} 則已刪除的日記）` : '';
+        sourceHint = `<div class="import-photo-hint ok">📒 偵測到 Lifelog 備份${skipNote}</div>`;
+        if (lifelogInfo.otherMedia > 0) {
+          sourceHint += `<div class="import-photo-hint warn">⚠️ 有 ${lifelogInfo.otherMedia} 個影片／語音附件，目前不支援匯入（文字與照片不受影響）</div>`;
+        }
+      }
+
       // ── 照片狀態提示 ──
       let photoHint = '';
       if (totalPhotos === 0) {
         photoHint = `<div class="import-photo-hint ok">✅ 此批次無照片</div>`;
       } else if (zipImageCount === 0) {
-        photoHint = `<div class="import-photo-hint warn">⚠️ ZIP 中找不到圖片檔案（共 ${totalPhotos} 筆照片記錄），請重新匯出並勾選「包含照片」</div>`;
+        photoHint = `<div class="import-photo-hint warn">⚠️ ZIP 中找不到圖片檔案（共 ${totalPhotos} 筆照片記錄），請重新匯出${_source === 'dayone' ? '並勾選「包含照片」' : '，且不要手動修改或移動備份裡的檔案'}</div>`;
       } else if (zipImageCount < totalPhotos) {
         photoHint = `<div class="import-photo-hint warn">⚠️ ZIP 中找到 ${zipImageCount} 個圖片檔，JSON 記錄 ${totalPhotos} 筆，可能有部分缺少</div>`;
       } else {
@@ -167,6 +198,7 @@ const DayOneImport = (() => {
           </div>` : ''}
         </div>
         <div class="import-date-range">📅 ${dateFrom} ～ ${dateTo}</div>
+        ${sourceHint}
         ${photoHint}
         ${videoHint}
       `;
@@ -246,7 +278,9 @@ const DayOneImport = (() => {
 
     let doneText = lines.length ? lines.join('、') + ' 🎉' : '沒有需要更新的內容';
     if (photoMissing > 0) {
-      doneText += `\n\n⚠️ 有 ${photoMissing} 篇日記在 ZIP 中找不到對應的照片或影片檔案。\n請重新從 Day One 匯出，並確認有勾選「包含照片」與「包含影片」。`;
+      doneText += _source === 'lifelog'
+        ? `\n\n⚠️ 有 ${photoMissing} 篇日記在 ZIP 中找不到對應的照片檔案。\n請確認備份 ZIP 沒有被手動修改或移動過檔案。`
+        : `\n\n⚠️ 有 ${photoMissing} 篇日記在 ZIP 中找不到對應的照片或影片檔案。\n請重新從 Day One 匯出，並確認有勾選「包含照片」與「包含影片」。`;
     }
     document.getElementById('import-done-text').textContent = doneText;
     document.getElementById('import-done-text').style.whiteSpace = 'pre-wrap';
@@ -550,6 +584,197 @@ const DayOneImport = (() => {
   }
 
   // ══════════════════════════════════
+  //  Lifelog 備份格式 → 轉成上面 Day One 流程吃的資料形狀
+  //  （備份 zip 內：notes.data / medias.data / comments.data / tags.data 都是 JSON，
+  //    照片放在 image/ 資料夾；文字是 Quill Delta 富文本，時間戳是微秒）
+  //  轉完之後重複偵測、照片壓縮上傳、進度、完成畫面全部沿用 Day One 那一套
+  // ══════════════════════════════════
+
+  // 各種 id 是 18 位數字，超過 JS 安全整數範圍（2^53），直接 JSON.parse 會被吃掉末幾位、
+  // 導致日記跟照片/留言對不起來 → 先把這些 id 包成字串再解析
+  function parseLifelogJSON(text) {
+    return JSON.parse(
+      text
+        .replace(/"(id|noteID|parentID)"\s*:\s*(\d{15,})/g, '"$1":"$2"')
+        .replace(/"tags"\s*:\s*\[([^\]]*)\]/g, (m, inner) => '"tags":[' + inner.replace(/\d{15,}/g, '"$&"') + ']')
+    );
+  }
+
+  // Lifelog 的段落開頭如果剛好是 Markdown 語法字元（# > - 1.），轉成 Markdown 時要跳脫，不然會被誤判成標題/清單
+  function escapeLineStart(s) {
+    return s
+      .replace(/^(#{1,6})(\s)/, '\\$1$2')
+      .replace(/^>/, '\\>')
+      .replace(/^([-+*])(\s)/, '\\$1$2')
+      .replace(/^(\d+)([.)])(\s)/, '$1\\$2$3');
+  }
+
+  // 行內格式（粗體/斜體/刪除線/連結/程式碼）包上 Markdown 符號；
+  // 前後空白要留在符號外面，不然 "**粗體 **" 不會被認成粗體
+  function wrapInline(str, a) {
+    const m = str.match(/^(\s*)([\s\S]*?)(\s*)$/);
+    let core = m[2];
+    if (!core) return str;
+    if (a.code)   core = '`' + core + '`';
+    if (a.bold)   core = '**' + core + '**';
+    if (a.italic) core = '*' + core + '*';
+    if (a.strike) core = '~~' + core + '~~';
+    if (a.link)   core = '[' + core + '](' + a.link + ')';
+    return m[1] + core + m[3];
+  }
+
+  // Quill Delta（JSON 字串）→ Markdown。顏色、對齊、底線、字級這類 Markdown 沒有的格式直接略過；
+  // 段落之間空一行，跟 The Days 編輯器自己存出來的格式一致
+  function deltaToMarkdown(deltaStr) {
+    let ops;
+    try { ops = JSON.parse(deltaStr); } catch { return ''; }
+    if (!Array.isArray(ops)) return '';
+
+    // 先切成一行一行：換行字元上的屬性（header/list…）代表「這一整行」的區塊格式
+    const BLOCK_KEYS = ['header', 'list', 'blockquote', 'code-block', 'indent'];
+    const lines = [];
+    let cur = '';
+    for (const op of ops) {
+      if (typeof op.insert !== 'string') continue; // 內嵌物件（照片走 medias.data）略過
+      const a = op.attributes || {};
+      const block = {};
+      for (const k of BLOCK_KEYS) if (a[k] != null) block[k] = a[k];
+      const parts = op.insert.split('\n');
+      parts.forEach((part, i) => {
+        if (part) cur += wrapInline(part, a);
+        if (i < parts.length - 1) { lines.push({ text: cur, block }); cur = ''; }
+      });
+    }
+    if (cur) lines.push({ text: cur, block: {} });
+
+    // 再組成區塊：連續的清單行/程式碼行合成同一塊，其餘每行各自一塊
+    const chunks = [];
+    let group = null;     // { type: 'list' | 'code', lines: [] }
+    let counters = [];    // 有序清單各縮排層級目前數到幾
+    let kinds = [];       // 各縮排層級目前是哪一種清單（bullet/ordered/…），換種類就要重新計數
+    const flush = () => {
+      if (!group) return;
+      chunks.push(group.type === 'code'
+        ? '```\n' + group.lines.join('\n') + '\n```'
+        : group.lines.join('\n'));
+      group = null;
+      counters = [];
+      kinds = [];
+    };
+    for (const { text, block } of lines) {
+      if (block['code-block']) {
+        if (group?.type !== 'code') { flush(); group = { type: 'code', lines: [] }; }
+        group.lines.push(text);
+        continue;
+      }
+      if (block.list) {
+        const level = block.indent || 0;
+        // 最外層從「有序」換成「無序」（或相反）＝ 另一份清單，分成獨立區塊，編號才不會接錯
+        const switchedKind = group?.type === 'list' && level === 0 && kinds[0]
+          && (kinds[0] === 'ordered') !== (block.list === 'ordered');
+        if (group?.type !== 'list' || switchedKind) { flush(); group = { type: 'list', lines: [] }; }
+        counters.length = kinds.length = level + 1;
+        if (kinds[level] !== block.list) { kinds[level] = block.list; counters[level] = 0; }
+        counters[level] = (counters[level] || 0) + 1;
+        const mark = block.list === 'ordered'   ? `${counters[level]}. `
+                   : block.list === 'checked'   ? '- [x] '
+                   : block.list === 'unchecked' ? '- [ ] '
+                   : '- ';
+        // 子層縮排 4 格：「1. 」後面的內容從第 3 格開始，只縮 2 格會被當成同層而非子項目
+        group.lines.push('    '.repeat(level) + mark + text.trim());
+        continue;
+      }
+      flush();
+      const t = text.trim();
+      if (!t) continue; // 空白行不保留（段落之間本來就會空一行）
+      if (block.header)          chunks.push('#'.repeat(Math.min(block.header, 6)) + ' ' + t);
+      else if (block.blockquote) chunks.push('> ' + t);
+      else                       chunks.push(escapeLineStart(t));
+    }
+    flush();
+    return chunks.join('\n\n');
+  }
+
+  async function readLifelogTable(zip, prefix, name) {
+    const f = zip.files[prefix + name];
+    if (!f) return [];
+    try {
+      const data = parseLifelogJSON(await f.async('text'));
+      return Array.isArray(data) ? data : [];
+    } catch { return []; }
+  }
+
+  // 回傳 { entries, skippedDeleted, skippedEmpty, otherMedia }
+  async function parseLifelog(zip, notesPath) {
+    const prefix = notesPath.slice(0, notesPath.length - 'notes.data'.length);
+    const [notes, medias, comments, tagRows] = await Promise.all(
+      ['notes.data', 'medias.data', 'comments.data', 'tags.data'].map(n => readLifelogTable(zip, prefix, n))
+    );
+
+    const usToISO = (us) => new Date(us / 1000).toISOString(); // 微秒 → ISO
+    const groupBy = (rows, key) => {
+      const map = new Map();
+      for (const r of rows) {
+        if (!map.has(r[key])) map.set(r[key], []);
+        map.get(r[key]).push(r);
+      }
+      return map;
+    };
+
+    const tagName = new Map(tagRows.filter(t => !t.deletedTime).map(t => [String(t.id), t.name]));
+    const mediasByNote   = groupBy(medias.filter(m => !m.deletedTime && m.noteID), 'noteID');
+    const commentsByNote = groupBy(comments.filter(c => !c.deletedTime && c.noteID), 'noteID');
+
+    const entries = [];
+    let skippedDeleted = 0, skippedEmpty = 0, otherMedia = 0;
+
+    for (const n of notes) {
+      if (n.deletedTime) { skippedDeleted++; continue; }
+
+      // 內文；留言接在後面，用分隔線隔開
+      let text = deltaToMarkdown(n.content);
+      const noteComments = (commentsByNote.get(n.id) || []).sort((a, b) => a.createTime - b.createTime);
+      for (const c of noteComments) {
+        const ct = deltaToMarkdown(c.content);
+        if (ct) text += `\n\n---\n\n💬 留言\n\n${ct}`;
+      }
+
+      // 照片（type 0）。type 5 是大頭貼，其他類型（影片/語音）目前不支援，只計數提醒
+      const noteMedias = mediasByNote.get(n.id) || [];
+      const photos = noteMedias
+        .filter(m => m.type === 0 && m.url)
+        .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0) || a.createTime - b.createTime)
+        .map(m => ({ identifier: m.url.split('/').pop(), date: usToISO(m.createTime) }));
+      otherMedia += noteMedias.filter(m => m.type !== 0 && m.type !== 5).length;
+
+      if (!text.trim() && !photos.length) { skippedEmpty++; continue; }
+
+      // 地點：address 是「新北市-淡水區-竿蓁里」這種用連字號分層的字串
+      let location = null;
+      try {
+        const l = typeof n.location === 'string' ? JSON.parse(n.location) : n.location;
+        if (l) {
+          const addr = String(l.address || '').split('-').map(s => s.trim()).filter(Boolean).join('');
+          if (addr) location = { placeName: addr, latitude: l.latitude, longitude: l.longitude };
+        }
+      } catch { /* 地點格式怪就不帶，不影響日記本身 */ }
+
+      entries.push({
+        uuid:         'll' + n.id,            // 固定的 ID：同一份備份匯入兩次不會重複
+        creationDate: usToISO(n.createTime),
+        modifiedDate: usToISO(n.updateTime || n.createTime),
+        text,
+        photos,
+        videos: [],
+        tags: (Array.isArray(n.tags) ? n.tags : []).map(id => tagName.get(String(id))).filter(Boolean),
+        location,
+      });
+    }
+
+    return { entries, skippedDeleted, skippedEmpty, otherMedia };
+  }
+
+  // ══════════════════════════════════
   //  步驟切換
   // ══════════════════════════════════
   function goStep(n) {
@@ -564,6 +789,7 @@ const DayOneImport = (() => {
   // ══════════════════════════════════
   function openImportModal() {
     _parsedEntries = [];
+    _source = 'dayone';
     _zipFile = null;
     _photoIndex = null;
     _videoIndex = null;
