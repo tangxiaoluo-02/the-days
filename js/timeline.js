@@ -146,6 +146,8 @@ const Timeline = (() => {
 
     el.appendChild(t);
     el.appendChild(p);
+    const badges = renderEntryBadges(entry, true);
+    if (badges) el.appendChild(badges);
     el.addEventListener('click', () => App.viewEntry(entry.id));
     return el;
   }

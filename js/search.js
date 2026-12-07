@@ -70,9 +70,10 @@ const Search = (() => {
 
     return entries.filter(e => {
       // 全文搜尋
+      // 評論文字、所屬日記串的名稱也一起搜
       if (tokens && !matchTokens(e.preview + ' ' + (e.tags?.map(id => {
         const t = TagManager.getById(id); return t?.name || '';
-      }).join(' ')), tokens)) return false;
+      }).join(' ')) + ' ' + (e.comments_text || '') + ' ' + (EntryManager.getThread(e.thread_id)?.title || ''), tokens)) return false;
 
       // 篩選器
       if (filters.hasPhoto && !e.has_photos) return false;
@@ -129,6 +130,9 @@ const Search = (() => {
         }
         item.appendChild(tagsRow);
       }
+
+      const badges = renderEntryBadges(e);
+      if (badges) item.appendChild(badges);
 
       item.addEventListener('click', () => {
         App.closeSearchPage();

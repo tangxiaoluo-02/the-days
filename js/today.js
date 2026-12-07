@@ -120,6 +120,9 @@ const Today = (() => {
       const tags = renderEntryTags(e);
       if (tags) card.appendChild(tags);
 
+      const badges = renderEntryBadges(e);
+      if (badges) card.appendChild(badges);
+
       card.addEventListener('click', () => App.viewEntry(e.id));
       list.appendChild(card);
     }

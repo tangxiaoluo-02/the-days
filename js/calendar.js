@@ -161,6 +161,9 @@ const Calendar = (() => {
       const tags = renderEntryTags(e);
       if (tags) item.appendChild(tags);
 
+      const badges = renderEntryBadges(e);
+      if (badges) item.appendChild(badges);
+
       item.addEventListener('click', () => App.viewEntry(e.id));
       list.appendChild(item);
     }

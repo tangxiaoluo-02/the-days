@@ -259,6 +259,23 @@ const App = (() => {
       }
     });
 
+    // ── 日記串：開新串並把這篇放進去 ──
+    const createThreadFromPicker = async () => {
+      const input = document.getElementById('thread-new-title');
+      const title = input.value.trim();
+      if (!title) { input.focus(); return; }
+      if (!pickerEntry) return;
+      const entryId = pickerEntry.id;
+      await runThreadAction(document.getElementById('thread-new-btn'), async () => {
+        const thread = await EntryManager.createThread(title);
+        await EntryManager.setEntryThread(entryId, thread.id);
+      }, `已開新串「${title}」✓`);
+    };
+    document.getElementById('thread-new-btn').addEventListener('click', createThreadFromPicker);
+    document.getElementById('thread-new-title').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) createThreadFromPicker();
+    });
+
     // ── 查看日記：切換同一天的上一則／下一則 ──
     document.getElementById('view-prev-btn').addEventListener('click', () => navigateViewEntry(-1));
     document.getElementById('view-next-btn').addEventListener('click', () => navigateViewEntry(1));
@@ -530,8 +547,341 @@ const App = (() => {
       videosEl.appendChild(el);
     }
 
+    renderViewThread(entry);
+    renderViewComments(entry);
+
     openModal('view-modal');
     modal.querySelector('.modal-box').scrollTop = 0; // 切到下一則時從頂部開始看，不要沿用上一則的捲動位置
+  }
+
+  // ════════════════════════
+  //  日記串（查看視窗裡的串資訊列＋看整串＋加入/換串）
+  // ════════════════════════
+  const escText = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  function formatFullTime(iso) {
+    return new Date(iso).toLocaleString('zh-TW', {
+      year: 'numeric', month: 'long', day: 'numeric',
+      hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Taipei',
+    });
+  }
+
+  function renderViewThread(entry) {
+    const el = document.getElementById('view-thread');
+    el.innerHTML = '';
+    const thread = EntryManager.getThread(entry.thread_id);
+
+    if (!thread) {
+      // 不在任何串裡：只放一個低調的「加入日記串」
+      const btn = document.createElement('button');
+      btn.className = 'view-thread-add';
+      btn.textContent = '🧵 加入日記串';
+      btn.addEventListener('click', () => openThreadPicker(entry));
+      el.appendChild(btn);
+      el.classList.add('is-empty');
+      return;
+    }
+    el.classList.remove('is-empty');
+
+    const list = EntryManager.getThreadEntries(thread.id);
+    const pos  = list.findIndex(e => e.id === entry.id);
+
+    const bar = document.createElement('div');
+    bar.className = 'view-thread-bar';
+    bar.innerHTML = `
+      <button class="thread-nav" data-dir="-1" title="串裡的上一篇" ${pos <= 0 ? 'disabled' : ''}>‹</button>
+      <button class="thread-title-btn" title="看整串">
+        <span class="thread-title">🧵 ${escText(thread.title)}</span>
+        <span class="thread-pos">第 ${pos + 1} / ${list.length} 篇</span>
+      </button>
+      <button class="thread-nav" data-dir="1" title="串裡的下一篇" ${pos >= list.length - 1 ? 'disabled' : ''}>›</button>
+      <button class="thread-settings" title="日記串設定">⋯</button>`;
+    bar.querySelectorAll('.thread-nav').forEach(b => b.addEventListener('click', () => {
+      const target = list[pos + Number(b.dataset.dir)];
+      if (target) viewEntry(target.id);
+    }));
+    bar.querySelector('.thread-title-btn').addEventListener('click', () => openThreadModal(thread.id));
+    bar.querySelector('.thread-settings').addEventListener('click', () => openThreadPicker(entry));
+    el.appendChild(bar);
+  }
+
+  // ── 看整串：照時間由舊到新，一篇接一篇往下讀 ──
+  async function openThreadModal(threadId) {
+    const thread = EntryManager.getThread(threadId);
+    if (!thread) return;
+    const list = EntryManager.getThreadEntries(threadId);
+    document.getElementById('thread-modal-title').textContent = `🧵 ${thread.title}（${list.length} 篇）`;
+    const box = document.getElementById('thread-modal-list');
+    box.innerHTML = '<p class="thread-loading">載入中…</p>';
+    openModal('thread-modal');
+    box.parentElement.scrollTop = 0;
+
+    const entries = await Promise.all(list.map(s => EntryManager.getEntry(s.id).catch(() => null)));
+    box.innerHTML = '';
+    entries.forEach((entry, i) => {
+      const summary = list[i];
+      const item = document.createElement('div');
+      item.className = 'thread-item';
+      const head = document.createElement('div');
+      head.className = 'thread-item-head';
+      head.innerHTML = `<span class="thread-item-num">${i + 1}</span><span>${escText(formatFullTime(summary.created_at))}</span>`;
+      const open = document.createElement('button');
+      open.className = 'thread-item-open';
+      open.textContent = '打開這篇 ›';
+      open.addEventListener('click', () => { closeModal('thread-modal'); viewEntry(summary.id); });
+      head.appendChild(open);
+      item.appendChild(head);
+
+      const body = document.createElement('div');
+      body.className = 'markdown-body thread-item-body';
+      body.innerHTML = entry ? Editor.renderMarkdown(entry.content || '') : '<p>（載入失敗）</p>';
+      item.appendChild(body);
+
+      const thumbs = renderEntryThumbs(summary);
+      if (thumbs) item.appendChild(thumbs);
+
+      if (entry?.comments?.length) {
+        const c = document.createElement('div');
+        c.className = 'thread-item-comments';
+        for (const cm of entry.comments) {
+          const row = document.createElement('div');
+          row.className = 'comment-item';
+          row.innerHTML = `<div class="comment-time">💬 ${escText(formatFullTime(cm.created_at))}</div>
+            <div class="markdown-body comment-body">${Editor.renderMarkdown(cm.content || '')}</div>`;
+          c.appendChild(row);
+        }
+        item.appendChild(c);
+      }
+      box.appendChild(item);
+    });
+  }
+
+  // ── 加入／換串／改名／移出 ──
+  let pickerEntry = null;
+
+  function openThreadPicker(entry) {
+    pickerEntry = entry;
+    const current = EntryManager.getThread(entry.thread_id);
+
+    const curEl = document.getElementById('thread-picker-current');
+    curEl.innerHTML = '';
+    curEl.classList.toggle('hidden', !current);
+    if (current) {
+      curEl.innerHTML = `
+        <div class="thread-picker-label">這篇目前在</div>
+        <div class="thread-picker-cur-row">
+          <input type="text" id="thread-rename-input" value="${escText(current.title)}" maxlength="60" autocomplete="off">
+          <button id="thread-rename-btn" class="btn-ghost">改名</button>
+        </div>
+        <button id="thread-leave-btn" class="thread-leave-btn">把這篇移出這個串</button>`;
+      curEl.querySelector('#thread-rename-btn').addEventListener('click', async (ev) => {
+        const title = curEl.querySelector('#thread-rename-input').value.trim();
+        if (!title || title === current.title) return;
+        await runThreadAction(ev.currentTarget, () => EntryManager.renameThread(current.id, title), '已改名 ✓');
+      });
+      curEl.querySelector('#thread-leave-btn').addEventListener('click', async (ev) => {
+        const left = EntryManager.getThreadEntries(current.id).length - 1;
+        const msg = left > 0 ? `把這篇移出「${current.title}」嗎？\n（串裡其他 ${left} 篇不受影響）`
+                             : `這是「${current.title}」的最後一篇，移出後這個串就會消失。確定嗎？\n（日記本身不會被刪掉）`;
+        if (!confirm(msg)) return;
+        await runThreadAction(ev.currentTarget, () => EntryManager.setEntryThread(entry.id, null), '已移出日記串');
+      });
+    }
+
+    const listEl = document.getElementById('thread-picker-list');
+    listEl.innerHTML = '';
+    const threads = EntryManager.getAllThreads()
+      .filter(t => t.id !== current?.id)
+      .map(t => ({ t, list: EntryManager.getThreadEntries(t.id) }))
+      .filter(x => x.list.length)
+      // 最近有寫的串排前面
+      .sort((a, b) => b.list[b.list.length - 1].created_at.localeCompare(a.list[a.list.length - 1].created_at));
+    if (!threads.length) {
+      listEl.innerHTML = '<p class="thread-picker-empty">還沒有其他日記串</p>';
+    }
+    for (const { t, list } of threads) {
+      const btn = document.createElement('button');
+      btn.className = 'thread-picker-item';
+      btn.innerHTML = `<span>🧵 ${escText(t.title)}</span><span class="thread-picker-count">${list.length} 篇</span>`;
+      btn.addEventListener('click', (ev) =>
+        runThreadAction(ev.currentTarget, () => EntryManager.setEntryThread(entry.id, t.id), `已放進「${t.title}」✓`));
+      listEl.appendChild(btn);
+    }
+
+    document.getElementById('thread-new-title').value = '';
+    openModal('thread-picker-modal');
+  }
+
+  // 日記串的存檔都等雲端真的存好才關視窗、刷新畫面；失敗就留在原畫面讓殿下再按一次
+  async function runThreadAction(btn, action, okMsg) {
+    const modal = document.getElementById('thread-picker-modal');
+    const buttons = modal.querySelectorAll('button, input');
+    buttons.forEach(b => b.disabled = true);
+    const oldText = btn.textContent;
+    btn.textContent = '儲存中…';
+    try {
+      await action();
+      closeModal('thread-picker-modal');
+      toast(okMsg, 'success');
+      refreshCurrentView();
+      // 查看視窗還開著同一篇的話，重畫串資訊列
+      const viewModal = document.getElementById('view-modal');
+      if (pickerEntry && viewModal.dataset.entryId === pickerEntry.id && !viewModal.classList.contains('hidden')) {
+        const fresh = await EntryManager.getEntry(pickerEntry.id);
+        renderViewThread(fresh);
+      }
+    } catch (e) {
+      toast('儲存失敗：' + e.message, 'error');
+    } finally {
+      buttons.forEach(b => b.disabled = false);
+      btn.textContent = oldText;
+    }
+  }
+
+  // ════════════════════════
+  //  評論（查看視窗最下方）
+  // ════════════════════════
+  // 還沒送出的評論草稿：關掉視窗、切到別篇再回來都還在，只有真正存到雲端成功才清掉
+  const commentDrafts = new Map();
+
+  function renderViewComments(entry) {
+    const el = document.getElementById('view-comments');
+    el.innerHTML = '';
+    const comments = [...(entry.comments || [])].sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+    const title = document.createElement('div');
+    title.className = 'comments-title';
+    title.textContent = comments.length ? `💬 評論（${comments.length}）` : '💬 評論';
+    el.appendChild(title);
+
+    for (const c of comments) el.appendChild(renderCommentItem(entry, c));
+
+    // 新增評論
+    const form = document.createElement('div');
+    form.className = 'comment-form';
+    const ta = document.createElement('textarea');
+    ta.className = 'comment-input';
+    ta.rows = 2;
+    ta.placeholder = '寫一句評論…（事後的補充、回應當時的自己）';
+    ta.value = commentDrafts.get(entry.id) || '';
+    ta.addEventListener('input', () => {
+      if (ta.value.trim()) commentDrafts.set(entry.id, ta.value); else commentDrafts.delete(entry.id);
+    });
+    const send = document.createElement('button');
+    send.className = 'btn-primary comment-send';
+    send.textContent = '送出';
+    send.addEventListener('click', async () => {
+      const text = ta.value.trim();
+      if (!text) return;
+      send.disabled = ta.disabled = true;
+      send.textContent = '儲存中…';
+      try {
+        const updated = await EntryManager.addComment(entry.id, text);
+        commentDrafts.delete(entry.id);   // 確定存好了才清草稿
+        toast('評論已儲存 ✓', 'success');
+        afterCommentChange(updated);
+      } catch (e) {
+        toast('評論儲存失敗：' + e.message + '（文字還在，可以再按一次）', 'error');
+        send.disabled = ta.disabled = false;
+        send.textContent = '送出';
+      }
+    });
+    form.appendChild(ta);
+    form.appendChild(send);
+    el.appendChild(form);
+  }
+
+  function renderCommentItem(entry, c) {
+    const item = document.createElement('div');
+    item.className = 'comment-item';
+
+    const head = document.createElement('div');
+    head.className = 'comment-time';
+    const edited = c.updated_at && c.updated_at !== c.created_at ? '（已編輯）' : '';
+    head.textContent = formatFullTime(c.created_at) + edited;
+
+    const actions = document.createElement('span');
+    actions.className = 'comment-actions';
+    const editBtn = document.createElement('button');
+    editBtn.textContent = '編輯';
+    const delBtn = document.createElement('button');
+    delBtn.textContent = '刪除';
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+    head.appendChild(actions);
+
+    const body = document.createElement('div');
+    body.className = 'markdown-body comment-body';
+    body.innerHTML = Editor.renderMarkdown(c.content || '');
+
+    item.appendChild(head);
+    item.appendChild(body);
+
+    editBtn.addEventListener('click', () => {
+      const ta = document.createElement('textarea');
+      ta.className = 'comment-input';
+      ta.value = c.content || '';
+      ta.rows = Math.min(8, Math.max(2, ta.value.split('\n').length));
+      const row = document.createElement('div');
+      row.className = 'comment-edit-actions';
+      const cancel = document.createElement('button');
+      cancel.className = 'btn-ghost';
+      cancel.textContent = '取消';
+      const save = document.createElement('button');
+      save.className = 'btn-primary';
+      save.textContent = '儲存';
+      row.appendChild(cancel);
+      row.appendChild(save);
+      body.replaceWith(ta);
+      actions.classList.add('hidden');
+      item.appendChild(row);
+      ta.focus();
+
+      cancel.addEventListener('click', () => {
+        ta.replaceWith(body);
+        row.remove();
+        actions.classList.remove('hidden');
+      });
+      save.addEventListener('click', async () => {
+        const text = ta.value.trim();
+        if (!text) { toast('評論不能是空的；要刪掉請按「刪除」', 'error'); return; }
+        save.disabled = cancel.disabled = ta.disabled = true;
+        save.textContent = '儲存中…';
+        try {
+          const updated = await EntryManager.updateComment(entry.id, c.id, text);
+          toast('評論已更新 ✓', 'success');
+          afterCommentChange(updated);
+        } catch (e) {
+          toast('儲存失敗：' + e.message, 'error');
+          save.disabled = cancel.disabled = ta.disabled = false;
+          save.textContent = '儲存';
+        }
+      });
+    });
+
+    delBtn.addEventListener('click', async () => {
+      if (!confirm('確定要刪除這則評論嗎？（刪除後無法復原）')) return;
+      delBtn.disabled = editBtn.disabled = true;
+      try {
+        const updated = await EntryManager.deleteComment(entry.id, c.id);
+        toast('評論已刪除', 'success');
+        afterCommentChange(updated);
+      } catch (e) {
+        toast('刪除失敗：' + e.message, 'error');
+        delBtn.disabled = editBtn.disabled = false;
+      }
+    });
+
+    return item;
+  }
+
+  // 評論存好之後：查看視窗還停在同一篇才重畫評論區（殿下可能已經切到別篇），並刷新列表上的 💬 數字
+  function afterCommentChange(updated) {
+    const modal = document.getElementById('view-modal');
+    if (modal.dataset.entryId === updated.id && !modal.classList.contains('hidden')) {
+      renderViewComments(updated);
+    }
+    refreshCurrentView();
   }
 
   // ════════════════════════
@@ -632,19 +982,9 @@ const App = (() => {
         restoreBtn.onclick = async () => {
           showLoading('回復中…');
           try {
-            const { entry } = await Drive.restoreFromTrash(e);
-            const idx = EntryManager.getIndex();
-            idx.unshift({
-              id: entry.id,
-              created_at: entry.created_at,
-              preview: entry.content?.slice(0, 120) || '',
-              has_photos: entry.has_photos,
-              has_videos: entry.has_videos || false,
-              has_links: entry.has_links,
-              tags: entry.tags,
-              word_count: entry.word_count,
-            });
-            await Drive.saveIndex({ entries: idx });
+            // 交給 EntryManager 用「先抓最新索引再套用」的方式寫回，
+            // 不會把每日心情、日記串、其他分頁的新日記洗掉
+            await EntryManager.restoreFromTrash(e);
             closeModal('trash-modal');
             refreshCurrentView();
             toast('日記已回復 ✓', 'success');
@@ -671,6 +1011,8 @@ const App = (() => {
     let startX = 0, startY = 0, tracking = false;
     el.addEventListener('touchstart', (e) => {
       if (e.touches.length !== 1) { tracking = false; return; }
+      // 在輸入框（例如評論）裡拖曳選字，不要被當成「切換到下一篇」
+      if (e.target.closest('textarea, input')) { tracking = false; return; }
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
       tracking = true;
@@ -743,5 +1085,5 @@ const App = (() => {
     SmartTagPicker.init();
   });
 
-  return { toast, showLoading, hideLoading, refreshCurrentView, viewEntry, closeSearchPage, openSearchWithTag };
+  return { toast, showLoading, hideLoading, refreshCurrentView, viewEntry, closeSearchPage, openSearchWithTag, openThreadModal };
 })();

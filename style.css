@@ -1966,3 +1966,161 @@ svg.spark { width: 100%; height: 44px; display: block; }
 
   .mood-btn { padding: 4px 5px; }
 }
+
+/* ════════════════════════
+   日記串 ＆ 評論
+════════════════════════ */
+/* 卡片上的小標示 */
+.entry-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; min-width: 0; }
+.entry-badges.compact { display: inline-flex; flex: none; margin-top: 0; gap: 4px; }
+.entry-badge {
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border-radius: 50px;
+  padding: 1px 8px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entry-badges.compact .entry-badge { padding: 0 6px; font-size: 11.5px; }
+
+/* 查看視窗：串資訊列 */
+.view-thread { padding: 10px 20px 0; }
+.view-thread.is-empty { padding-top: 8px; }
+.view-thread-add {
+  font-size: 12.5px;
+  color: var(--text-3);
+  padding: 3px 10px;
+  border: 1px dashed var(--border-2);
+  border-radius: 50px;
+  transition: all 0.15s;
+}
+.view-thread-add:hover { color: var(--primary); border-color: var(--primary); }
+.view-thread-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface-2);
+  border-radius: var(--radius);
+  padding: 4px;
+  min-width: 0;
+}
+.thread-nav, .thread-settings {
+  flex: none;
+  width: 30px; height: 30px;
+  border-radius: 50%;
+  font-size: 17px;
+  color: var(--primary);
+  display: flex; align-items: center; justify-content: center;
+}
+.thread-nav:disabled { color: var(--border-2); cursor: default; }
+.thread-nav:not(:disabled):hover, .thread-settings:hover { background: var(--surface); }
+.thread-settings { color: var(--text-3); }
+.thread-title-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+}
+.thread-title-btn:hover { background: var(--surface); }
+.thread-title {
+  font-size: 14px; font-weight: 600; color: var(--primary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.thread-pos { flex: none; font-size: 12px; color: var(--text-3); }
+
+/* 看整串 */
+.thread-box { max-width: 680px; }
+.thread-loading { padding: 20px; color: var(--text-3); }
+.thread-list { padding: 4px 20px 20px; }
+.thread-item { padding: 16px 0; border-bottom: 1px solid var(--border); }
+.thread-item:last-child { border-bottom: none; }
+.thread-item-head {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; color: var(--text-3); margin-bottom: 8px;
+}
+.thread-item-num {
+  flex: none;
+  width: 22px; height: 22px; border-radius: 50%;
+  background: var(--primary); color: #fff;
+  font-size: 12px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+}
+.thread-item-open { margin-left: auto; font-size: 12.5px; color: var(--primary); flex: none; }
+.thread-item-body { overflow-wrap: break-word; word-break: break-word; }
+.thread-item .entry-card-photos { margin-top: 8px; }
+.thread-item-comments { margin-top: 10px; }
+
+/* 日記串設定視窗 */
+.thread-picker-box { max-width: 440px; }
+.thread-picker-section { padding: 14px 20px; border-bottom: 1px solid var(--border); }
+.thread-picker-section:last-child { border-bottom: none; }
+.thread-picker-label { font-size: 12.5px; color: var(--text-3); margin-bottom: 8px; }
+.thread-picker-new, .thread-picker-cur-row { display: flex; gap: 8px; min-width: 0; }
+.thread-picker-new input, .thread-picker-cur-row input {
+  flex: 1; min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 16px; /* 防止 iOS 縮放 */
+  color: var(--text);
+  background: var(--surface);
+}
+.thread-picker-new button, .thread-picker-cur-row button { flex: none; padding: 8px 16px; }
+.thread-leave-btn { margin-top: 10px; font-size: 13px; color: var(--danger); }
+.thread-picker-list { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; }
+.thread-picker-item {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  text-align: left;
+  font-size: 14px;
+  color: var(--text);
+  min-width: 0;
+}
+.thread-picker-item span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.thread-picker-item:hover { border-color: var(--primary); background: var(--surface-2); }
+.thread-picker-count { flex: none; font-size: 12px; color: var(--text-3); }
+.thread-picker-empty { font-size: 13px; color: var(--text-3); }
+#thread-picker-modal button:disabled { opacity: 0.5; cursor: default; }
+
+/* 評論 */
+.view-comments { padding: 14px 20px 20px; border-top: 1px solid var(--border); }
+.comments-title { font-size: 14px; font-weight: 600; color: var(--text-2); margin-bottom: 10px; }
+.comment-item {
+  background: var(--surface-2);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  min-width: 0;
+}
+.comment-time { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); margin-bottom: 4px; }
+.comment-actions { margin-left: auto; display: flex; gap: 10px; flex: none; }
+.comment-actions button { font-size: 12px; color: var(--text-3); }
+.comment-actions button:hover { color: var(--primary); }
+.comment-body { font-size: 14.5px; overflow-wrap: break-word; word-break: break-word; }
+.comment-body p { margin: 0 0 4px; }
+.comment-body p:last-child { margin-bottom: 0; }
+.comment-form { display: flex; gap: 8px; align-items: flex-end; min-width: 0; }
+.comment-input {
+  flex: 1; min-width: 0; width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 16px; /* 小於 16px 的輸入框，iPhone 點下去會自動放大畫面 */
+  color: var(--text);
+  background: var(--surface);
+  resize: vertical;
+}
+.comment-input:focus { outline: none; border-color: var(--primary); }
+.comment-send { flex: none; padding: 8px 16px; }
+.comment-edit-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.comment-edit-actions button { padding: 6px 14px; font-size: 13px; }

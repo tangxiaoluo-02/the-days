@@ -1,6 +1,7 @@
 // ── 日記資料管理模組 ──
 const EntryManager = (() => {
-  let index = { entries: [], day_moods: {} };   // 快速摘要索引 + 每日心情（跟日記本身脫鉤，key 是 "YYYY-MM-DD"）
+  let index = { entries: [], day_moods: {}, threads: {} };   // 快速摘要索引 + 每日心情（跟日記本身脫鉤，key 是 "YYYY-MM-DD"）
+                                                             // + 日記串 { threadId -> { id, title, created_at } }
   let fullCache = new Map();     // 完整日記快取 { entryId -> entry }
   let driveIdMap = new Map();    // entryId -> drive file id
   let loadPromise = null;        // 追蹤 load() 進度，讓寫入操作可以安全等它完成再動手
@@ -14,6 +15,7 @@ const EntryManager = (() => {
       // 確保欄位存在
       if (!Array.isArray(index.entries)) index.entries = [];
       if (!index.day_moods || typeof index.day_moods !== 'object') index.day_moods = {};
+      if (!index.threads || typeof index.threads !== 'object') index.threads = {};
       return index;
     })();
     // 失敗的話清掉，讓之後的寫入操作有機會重新嘗試載入
@@ -43,6 +45,7 @@ const EntryManager = (() => {
     const fresh = await Drive.loadIndex();
     if (!Array.isArray(fresh.entries)) fresh.entries = [];
     if (!fresh.day_moods || typeof fresh.day_moods !== 'object') fresh.day_moods = {};
+    if (!fresh.threads || typeof fresh.threads !== 'object') fresh.threads = {};
 
     mutator(fresh);
     fresh.entries.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
@@ -525,8 +528,117 @@ const EntryManager = (() => {
       location:   entry.location,
       first_photo: entry.photos[0]?.drive_file_id || null,
       photo_ids:  entry.photos.slice(0, 3).map(p => p.drive_file_id),
+      thread_id:  entry.thread_id || null,
+      comment_count: (entry.comments || []).length,
+      // 評論的純文字（截短），讓搜尋也找得到評論裡的字
+      comments_text: (entry.comments || []).map(c => plainText(c.content || '')).join(' ').slice(0, 300),
       drive_file_id: driveId,
     };
+  }
+
+  // ════════════════════════
+  //  評論 ＆ 日記串
+  // ════════════════════════
+  // 這兩個功能的存檔「不走樂觀更新」：一律等雲端真的存好才回傳，失敗就丟錯誤讓畫面保留
+  // 殿下打的字（評論輸入框就是唯一的備份，不能提早清掉）。
+  // 每次都重新抓 Drive 最新版本再改，跟 update() 同一套原則，不會蓋掉其他分頁的變更。
+  async function _modifyEntry(id, fn) {
+    await ensureLoaded();
+    const summary = index.entries.find(e => e.id === id);
+    if (!summary) throw new Error('找不到這篇日記');
+    if (!summary.drive_file_id) throw new Error('日記還在同步中，請稍後再試');
+    const entry   = await Drive.loadEntry(summary.drive_file_id);
+    const updated = fn({ ...entry, comments: [...(entry.comments || [])] });
+    await Drive.saveEntry(updated);
+    fullCache.set(id, updated);
+    await patchIndexOnDrive(fresh => upsertSummaryInto(fresh, updated, summary.drive_file_id));
+    return updated;
+  }
+
+  // ── 評論：新增 ──
+  async function addComment(entryId, content) {
+    const now = toLocalISOString(new Date());
+    return _modifyEntry(entryId, entry => {
+      entry.comments.push({ id: uuid(), content, created_at: now, updated_at: now });
+      return entry;
+    });
+  }
+
+  // ── 評論：修改 ──
+  async function updateComment(entryId, commentId, content) {
+    return _modifyEntry(entryId, entry => {
+      const c = entry.comments.find(c => c.id === commentId);
+      if (!c) throw new Error('這則評論已經不存在（可能在別的裝置刪掉了）');
+      entry.comments = entry.comments.map(x => x.id === commentId
+        ? { ...x, content, updated_at: toLocalISOString(new Date()) } : x);
+      return entry;
+    });
+  }
+
+  // ── 評論：刪除 ──
+  async function deleteComment(entryId, commentId) {
+    return _modifyEntry(entryId, entry => {
+      entry.comments = entry.comments.filter(c => c.id !== commentId);
+      return entry;
+    });
+  }
+
+  // ── 日記串：查詢 ──
+  function getThread(threadId) {
+    return (threadId && index.threads[threadId]) || null;
+  }
+  function getAllThreads() {
+    return Object.values(index.threads);
+  }
+  // 某個串底下的所有日記摘要（由舊到新）
+  function getThreadEntries(threadId) {
+    if (!threadId) return [];
+    return index.entries
+      .filter(e => e.thread_id === threadId)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+  }
+
+  // ── 日記串：開新串（只建立串本身，之後再用 setEntryThread 把日記放進去）──
+  async function createThread(title) {
+    await ensureLoaded();
+    const thread = { id: 'th_' + uuid(), title: title.trim(), created_at: toLocalISOString(new Date()) };
+    await patchIndexOnDrive(fresh => { fresh.threads[thread.id] = thread; });
+    return thread;
+  }
+
+  // ── 日記串：改名 ──
+  async function renameThread(threadId, title) {
+    await ensureLoaded();
+    await patchIndexOnDrive(fresh => {
+      if (fresh.threads[threadId]) fresh.threads[threadId] = { ...fresh.threads[threadId], title: title.trim() };
+    });
+  }
+
+  // ── 日記串：把一篇日記放進某個串（threadId 給 null = 移出串）──
+  // 移出後如果那個串已經一篇都不剩，串本身也一起刪掉，不留空串。
+  async function setEntryThread(entryId, threadId) {
+    let oldThreadId = null;
+    const updated = await _modifyEntry(entryId, entry => {
+      oldThreadId = entry.thread_id || null;
+      if (threadId) entry.thread_id = threadId; else delete entry.thread_id;
+      return entry;
+    });
+    if (oldThreadId && oldThreadId !== threadId) {
+      await patchIndexOnDrive(fresh => {
+        if (!fresh.entries.some(e => e.thread_id === oldThreadId)) delete fresh.threads[oldThreadId];
+      });
+    }
+    return updated;
+  }
+
+  // ── 從回收桶回復：用跟其他寫入一樣的「先抓最新再套用」，並產生完整摘要 ──
+  // （原本是直接拿本機清單整包存回 Drive，會把每日心情、日記串一起洗掉）
+  async function restoreFromTrash(trashEntry) {
+    await ensureLoaded();
+    const { entry, driveId } = await Drive.restoreFromTrash(trashEntry);
+    fullCache.set(entry.id, entry);
+    await patchIndexOnDrive(fresh => upsertSummaryInto(fresh, entry, driveId));
+    return entry;
   }
 
   // ── 每日心情（跟日記脫鉤，殿下在月曆頁手動記錄「這天整體感覺如何」）──
@@ -622,15 +734,46 @@ const EntryManager = (() => {
     touchedImportIds.add(id);
   }
 
+  // ── 匯入專用：為已存在的 entry 補上評論／日記串（之前匯入過、當時還沒有這兩個功能）──
+  // 只補「這篇目前完全沒有」的部分，不會覆蓋殿下匯入後自己加的評論或改過的串
+  async function addImportedExtras(id, { comments = [], thread_id = null }) {
+    const summary = index.entries.find(e => e.id === id);
+    if (!summary?.drive_file_id) return false;
+    const entry = await Drive.loadEntry(summary.drive_file_id);
+    const existingIds = new Set((entry.comments || []).map(c => c.id));
+    const newComments = comments.filter(c => !existingIds.has(c.id));
+    const setThread = thread_id && !entry.thread_id;
+    if (!newComments.length && !setThread) return false;
+    const updated = { ...entry, comments: [...(entry.comments || []), ...newComments]
+      .sort((a, b) => a.created_at.localeCompare(b.created_at)) };
+    if (setThread) updated.thread_id = thread_id;
+    await Drive.saveEntry(updated);
+    fullCache.set(id, updated);
+    const idx = index.entries.findIndex(e => e.id === id);
+    if (idx >= 0) index.entries[idx] = makeSummary(updated, summary.drive_file_id);
+    touchedImportIds.add(id);
+    return true;
+  }
+
+  // 匯入時要一併建立的日記串（批次結束時跟索引一起存）
+  const pendingImportThreads = new Map();
+  function addImportedThread(thread) {
+    pendingImportThreads.set(thread.id, thread);
+  }
+
   // ── 匯入專用：批次完成後儲存最終索引 ──
   // 重新抓 Drive 上最新索引，只把這次匯入批次實際動過的那幾篇套進去，避免拿匯入開始時
   // （匯入過程可能長達數分鐘）載入的本機清單整包蓋過去，蓋掉這段期間其他分頁的變更
   async function saveCurrentIndex() {
     const touchedIds = [...touchedImportIds];
     touchedImportIds.clear();
-    if (!touchedIds.length) return;
+    const threads = [...pendingImportThreads.values()];
+    pendingImportThreads.clear();
+    if (!touchedIds.length && !threads.length) return;
 
     await patchIndexOnDrive(fresh => {
+      // 串已經存在（重複匯入）就保留殿下可能改過的標題，不覆蓋
+      for (const t of threads) if (!fresh.threads[t.id]) fresh.threads[t.id] = t;
       for (const id of touchedIds) {
         const summary = index.entries.find(e => e.id === id);
         if (summary) upsertRawSummaryInto(fresh, summary);
@@ -638,5 +781,6 @@ const EntryManager = (() => {
     });
   }
 
-  return { load, create, update, remove, mergeTag, getEntry, getEntryFresh, getIndex, addEntry, addImportedPhotos, addImportedVideos, saveCurrentIndex, getDayMood, getAllDayMoods, setDayMood };
+  return { load, create, update, remove, mergeTag, getEntry, getEntryFresh, getIndex, addEntry, addImportedPhotos, addImportedVideos, addImportedExtras, addImportedThread, saveCurrentIndex, getDayMood, getAllDayMoods, setDayMood,
+           addComment, updateComment, deleteComment, getThread, getAllThreads, getThreadEntries, createThread, renameThread, setEntryThread, restoreFromTrash };
 })();

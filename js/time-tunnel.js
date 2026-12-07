@@ -86,6 +86,9 @@ const TimeTunnel = (() => {
     const tags = renderEntryTags(entry);
     if (tags) card.appendChild(tags);
 
+    const badges = renderEntryBadges(entry);
+    if (badges) card.appendChild(badges);
+
     card.addEventListener('click', () => App.viewEntry(entry.id));
     return card;
   }

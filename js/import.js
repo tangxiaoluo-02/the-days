@@ -143,6 +143,12 @@ const DayOneImport = (() => {
         const skipNote = lifelogInfo.skippedDeleted > 0
           ? `（已略過 ${lifelogInfo.skippedDeleted} 則已刪除的日記）` : '';
         sourceHint = `<div class="import-photo-hint ok">📒 偵測到 Lifelog 備份${skipNote}</div>`;
+        if (lifelogInfo.threadCount || lifelogInfo.commentCount) {
+          const parts = [];
+          if (lifelogInfo.threadCount)  parts.push(`${lifelogInfo.threadCount} 條日記串`);
+          if (lifelogInfo.commentCount) parts.push(`${lifelogInfo.commentCount} 則評論`);
+          sourceHint += `<div class="import-photo-hint ok">🧵 會一起還原 ${parts.join('、')}</div>`;
+        }
         if (lifelogInfo.otherMedia > 0) {
           sourceHint += `<div class="import-photo-hint warn">⚠️ 有 ${lifelogInfo.otherMedia} 個影片／語音附件，目前不支援匯入（文字與照片不受影響）</div>`;
         }
@@ -223,7 +229,7 @@ const DayOneImport = (() => {
     goStep(3);
 
     const total = _parsedEntries.length;
-    let done = 0, newCount = 0, photoOnly = 0, photoMissing = 0, errors = 0;
+    let done = 0, newCount = 0, photoOnly = 0, photoMissing = 0, extrasCount = 0, errors = 0;
 
     const setProgress = (msg) => {
       const pct = total > 0 ? Math.round((done / total) * 100) : 0;
@@ -249,6 +255,7 @@ const DayOneImport = (() => {
         if (result === 'new')            newCount++;
         else if (result === 'photo-only') photoOnly++;
         else if (result === 'no-photos')  photoMissing++;
+        else if (result === 'extras')     extrasCount++;
 
         done++;
         setProgress(`處理中… ${done} / ${total}`);
@@ -274,6 +281,7 @@ const DayOneImport = (() => {
     const lines = [];
     if (newCount > 0)      lines.push(`新增 ${newCount} 篇日記`);
     if (photoOnly > 0)     lines.push(`補充 ${photoOnly} 篇的照片／影片`);
+    if (extrasCount > 0)   lines.push(`補上 ${extrasCount} 篇的評論／日記串`);
     if (errors > 0)        lines.push(`${errors} 篇發生錯誤`);
 
     let doneText = lines.length ? lines.join('、') + ' 🎉' : '沒有需要更新的內容';
@@ -335,8 +343,19 @@ const DayOneImport = (() => {
         }
       }
 
+      // 之前匯入過、但當時還沒有評論／日記串功能的話，補上去（不覆蓋殿下自己後來改的）
+      let addedExtras = false;
+      if (dayOneEntry.comments?.length || dayOneEntry.thread) {
+        if (dayOneEntry.thread) EntryManager.addImportedThread(dayOneEntry.thread);
+        addedExtras = await EntryManager.addImportedExtras(id, {
+          comments: dayOneEntry.comments || [],
+          thread_id: dayOneEntry.thread?.id || null,
+        });
+      }
+
       if (addedCount > 0) return 'photo-only';
       if (missingSomething) return 'no-photos';
+      if (addedExtras) return 'extras';
       return 'skip';
     }
 
@@ -402,6 +421,11 @@ const DayOneImport = (() => {
       location,
       word_count:  content.replace(/\s+/g, '').length,
     };
+    if (dayOneEntry.comments?.length) entry.comments = dayOneEntry.comments;
+    if (dayOneEntry.thread) {
+      entry.thread_id = dayOneEntry.thread.id;
+      EntryManager.addImportedThread(dayOneEntry.thread);
+    }
 
     await EntryManager.addEntry(entry);
     return 'new';
@@ -728,16 +752,49 @@ const DayOneImport = (() => {
     const entries = [];
     let skippedDeleted = 0, skippedEmpty = 0, otherMedia = 0;
 
+    // ── 日記串：串頭（isThreadHeader）在 Lifelog 裡通常只有一行標題（例如「民戲大冒險」），
+    //    當成 The Days 日記串的「串名」；子篇用 parentID 指向串頭。
+    //    串頭如果除了標題還寫了內文或附照片，就把它也當成串裡的一篇日記，內容不會漏掉。
+    const liveNotes = notes.filter(n => !n.deletedTime);
+    const liveIds   = new Set(liveNotes.map(n => n.id));
+    const threads   = new Map();   // 串頭 note id → { id, title, created_at }
+    const headerIsEntry = new Set();
+    for (const h of liveNotes) {
+      // 有子篇才算一條串（子篇全刪光的串頭，就當一般日記）
+      if (!liveNotes.some(n => n.parentID === h.id)) continue;
+      const md = deltaToMarkdown(h.content);
+      const [firstLine, ...rest] = md.split('\n');
+      const title = firstLine.replace(/^#{1,6}\s+/, '').replace(/[*_~`\\]/g, '').trim() || '未命名日記串';
+      threads.set(h.id, { id: 'thll' + h.id, title: title.slice(0, 60), created_at: toLocal(usToISO(h.createTime)) });
+      const hasMore = rest.join('\n').trim()
+        || (mediasByNote.get(h.id) || []).some(m => m.type === 0)
+        || (commentsByNote.get(h.id) || []).length;
+      // 沒標成串頭、卻有人回在它底下的一般日記，本身一定是一篇完整日記
+      if (hasMore || !h.isThreadHeader) headerIsEntry.add(h.id);
+    }
+
     for (const n of notes) {
       if (n.deletedTime) { skippedDeleted++; continue; }
+      // 只有標題的串頭已經變成「串名」，不另外變成一篇日記
+      if (threads.has(n.id) && !headerIsEntry.has(n.id)) continue;
 
-      // 內文；留言接在後面，用分隔線隔開
-      let text = deltaToMarkdown(n.content);
-      const noteComments = (commentsByNote.get(n.id) || []).sort((a, b) => a.createTime - b.createTime);
-      for (const c of noteComments) {
-        const ct = deltaToMarkdown(c.content);
-        if (ct) text += `\n\n---\n\n💬 留言\n\n${ct}`;
-      }
+      const text = deltaToMarkdown(n.content);
+
+      // 評論 → The Days 的評論區（不再接在內文後面）；id 固定，重複匯入不會重複
+      const comments = (commentsByNote.get(n.id) || [])
+        .sort((a, b) => a.createTime - b.createTime)
+        .map(c => ({
+          id: 'll' + c.id,
+          content: deltaToMarkdown(c.content),
+          created_at: toLocal(usToISO(c.createTime)),
+          updated_at: toLocal(usToISO(c.updateTime || c.createTime)),
+        }))
+        .filter(c => c.content.trim());
+
+      // 屬於哪個串：子篇看 parentID，有內容的串頭就是自己
+      const threadKey = threads.has(n.id) ? n.id
+                      : (n.parentID && liveIds.has(n.parentID) && threads.has(n.parentID)) ? n.parentID
+                      : null;
 
       // 照片（type 0）。type 5 是大頭貼，其他類型（影片/語音）目前不支援，只計數提醒
       const noteMedias = mediasByNote.get(n.id) || [];
@@ -747,7 +804,7 @@ const DayOneImport = (() => {
         .map(m => ({ identifier: m.url.split('/').pop(), date: usToISO(m.createTime) }));
       otherMedia += noteMedias.filter(m => m.type !== 0 && m.type !== 5).length;
 
-      if (!text.trim() && !photos.length) { skippedEmpty++; continue; }
+      if (!text.trim() && !photos.length && !comments.length) { skippedEmpty++; continue; }
 
       // 地點：address 是「新北市-淡水區-竿蓁里」這種用連字號分層的字串
       let location = null;
@@ -768,10 +825,14 @@ const DayOneImport = (() => {
         videos: [],
         tags: (Array.isArray(n.tags) ? n.tags : []).map(id => tagName.get(String(id))).filter(Boolean),
         location,
+        comments,
+        thread: threadKey ? threads.get(threadKey) : null,
       });
     }
 
-    return { entries, skippedDeleted, skippedEmpty, otherMedia };
+    const threadCount  = new Set(entries.filter(e => e.thread).map(e => e.thread.id)).size;
+    const commentCount = entries.reduce((n, e) => n + e.comments.length, 0);
+    return { entries, skippedDeleted, skippedEmpty, otherMedia, threadCount, commentCount };
   }
 
   // ══════════════════════════════════

@@ -8,7 +8,7 @@ const CONFIG = {
 // ── 目前這份程式碼的版本號（每次發布都要跟 index.html 裡的 ?v= 一起更新，
 //    也要跟 version.txt 內容一致——App.checkForUpdate() 靠比對這兩個值，
 //    偵測「手機加到主畫面」的舊分頁還在跑改版前的程式碼，跳出更新提示）
-const APP_VERSION = '20260919a';
+const APP_VERSION = '20261208a';
 
 // ── 心情選項（手繪插畫，不用系統表情符號）──
 const MOODS = [
@@ -171,6 +171,32 @@ function renderEntryTags(entry) {
   for (const tagId of entry.tags) {
     const tag = TagManager.getById(tagId);
     if (tag) wrap.appendChild(Editor.makeTagChip(tag));
+  }
+  return wrap;
+}
+
+/** 日記卡片上的小標示：🧵 所屬日記串、💬 評論數。都沒有就回傳 null。
+ *  compact=true 給時間軸精簡列用（只放圖示＋數字，不放串名，避免擠掉預覽文字）。 */
+function renderEntryBadges(entry, compact = false) {
+  const thread = entry.thread_id ? EntryManager.getThread(entry.thread_id) : null;
+  const n = entry.comment_count || 0;
+  if (!thread && !n) return null;
+
+  const wrap = document.createElement(compact ? 'span' : 'div');
+  wrap.className = compact ? 'entry-badges compact' : 'entry-badges';
+  if (thread) {
+    const b = document.createElement('span');
+    b.className = 'entry-badge thread';
+    b.textContent = compact ? '🧵' : `🧵 ${thread.title}`;
+    b.title = `日記串：${thread.title}`;
+    wrap.appendChild(b);
+  }
+  if (n) {
+    const b = document.createElement('span');
+    b.className = 'entry-badge comments';
+    b.textContent = `💬 ${n}`;
+    b.title = `${n} 則評論`;
+    wrap.appendChild(b);
   }
   return wrap;
 }
