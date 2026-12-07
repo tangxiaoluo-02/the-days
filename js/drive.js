@@ -278,6 +278,32 @@ const Drive = (() => {
     if (!tagsFileId) { tagsFileId = result.id; saveIdCache({ tagsFileId: result.id }); }
   }
 
+  // ── import_state.json：匯入紀錄（「上次匯入時，備份裡長什麼樣子」的對照簿）──
+  // 只在匯入時讀寫，跟每次開 App 都要載入的 index.json 分開，不讓索引越長越大
+  let importStateFileId = null;
+
+  async function loadImportState() {
+    const cache = loadIdCache();
+    if (cache.importStateFileId) {
+      try {
+        const data = await readJson(cache.importStateFileId);
+        importStateFileId = cache.importStateFileId;
+        return data;
+      } catch (e) { /* 快取失效，往下重新查找 */ }
+    }
+    const file = await findFile('import_state.json', rootFolderId);
+    if (!file) return { version: 1 };
+    importStateFileId = file.id;
+    saveIdCache({ importStateFileId: file.id });
+    return readJson(file.id);
+  }
+
+  async function saveImportState(data) {
+    data.last_updated = new Date().toISOString();
+    const result = await writeJson('import_state.json', data, rootFolderId, importStateFileId);
+    if (!importStateFileId) { importStateFileId = result.id; saveIdCache({ importStateFileId: result.id }); }
+  }
+
   // ── 日記 entry 操作 ──
   async function saveEntry(entry) {
     const yearMonth = entry.created_at.slice(0, 7);
@@ -346,6 +372,7 @@ const Drive = (() => {
     registerBlobUrl, renameBlobUrl,
     loadIndex, saveIndex,
     loadTags, saveTags,
+    loadImportState, saveImportState,
     saveEntry, loadEntry,
     moveToTrash, loadTrash, restoreFromTrash, deleteFromTrash,
   };

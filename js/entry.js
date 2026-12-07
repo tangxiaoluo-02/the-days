@@ -712,9 +712,11 @@ const EntryManager = (() => {
     });
   }
 
-  // 匯入批次過程中「這次到底動到哪幾篇」的名單，批次結束時只把這幾篇套進最新索引，
-  // 不會拿匯入開始時載入的（到了批次結束時可能已經過時的）本機清單整包蓋過去
-  const touchedImportIds = new Set();
+  // 匯入批次過程中「這次動到哪幾篇＋它們的最新摘要」，批次結束時只把這幾篇套進最新索引，
+  // 不會拿匯入開始時載入的（到了批次結束時可能已經過時的）本機清單整包蓋過去。
+  // 摘要自己另外存一份：匯入途中只要有任何寫索引的動作（例如改串名、別的分頁存檔），
+  // 本機 index 就會被換成雲端版本，新匯入的日記會從本機清單消失，不能再回頭去那裡找。
+  const touchedImport = new Map();
 
   // ── 匯入專用：直接新增已建好的 entry（不儲存索引，批次結束後再呼叫 saveCurrentIndex）──
   async function addEntry(entry) {
@@ -723,7 +725,7 @@ const EntryManager = (() => {
     // 加入索引（不立即寫 Drive，等批次完成後統一儲存）
     const summary = makeSummary(entry, fileDriveId);
     index.entries.push(summary);
-    touchedImportIds.add(entry.id);
+    touchedImport.set(entry.id, summary);
   }
 
   // ── 匯入專用：為已存在的 entry 補充照片（不重複新增）──
@@ -747,8 +749,9 @@ const EntryManager = (() => {
     await Drive.saveEntry(updated);
     fullCache.set(id, updated);
     const idx = index.entries.findIndex(e => e.id === id);
-    if (idx >= 0) index.entries[idx] = makeSummary(updated, summary.drive_file_id);
-    touchedImportIds.add(id);
+    const newSummary = makeSummary(updated, summary.drive_file_id);
+    if (idx >= 0) index.entries[idx] = newSummary;
+    touchedImport.set(id, newSummary);
   }
 
   // ── 匯入專用：為已存在的 entry 補充影片（不重複新增）──
@@ -770,29 +773,34 @@ const EntryManager = (() => {
     await Drive.saveEntry(updated);
     fullCache.set(id, updated);
     const idx = index.entries.findIndex(e => e.id === id);
-    if (idx >= 0) index.entries[idx] = makeSummary(updated, summary.drive_file_id);
-    touchedImportIds.add(id);
+    const newSummary = makeSummary(updated, summary.drive_file_id);
+    if (idx >= 0) index.entries[idx] = newSummary;
+    touchedImport.set(id, newSummary);
   }
 
-  // ── 匯入專用：為已存在的 entry 補上評論／日記串（之前匯入過、當時還沒有這兩個功能）──
-  // 只補「這篇目前完全沒有」的部分，不會覆蓋殿下匯入後自己加的評論或改過的串
-  async function addImportedExtras(id, { comments = [], thread_id = null }) {
+  // ── 匯入專用：重新匯入時，把備份裡的變動套進已存在的日記（照片、評論、內文、日記串）──
+  // fn 直接修改傳進去的副本，有改就回傳 true；沒改就不寫雲端。
+  // 一律重新抓 Drive 上最新版本當底，不會蓋掉殿下在其他分頁的修改。
+  async function applyImportChanges(id, fn) {
     const summary = index.entries.find(e => e.id === id);
-    if (!summary?.drive_file_id) return false;
+    if (!summary?.drive_file_id) throw new Error('日記還在同步中');
     const entry = await Drive.loadEntry(summary.drive_file_id);
-    const existingIds = new Set((entry.comments || []).map(c => c.id));
-    const newComments = comments.filter(c => !existingIds.has(c.id));
-    const setThread = thread_id && !entry.thread_id;
-    if (!newComments.length && !setThread) return false;
-    const updated = { ...entry, comments: [...(entry.comments || []), ...newComments]
-      .sort((a, b) => a.created_at.localeCompare(b.created_at)) };
-    if (setThread) updated.thread_id = thread_id;
-    await Drive.saveEntry(updated);
-    fullCache.set(id, updated);
+    const draft = JSON.parse(JSON.stringify(entry));
+    draft.photos   = draft.photos   || [];
+    draft.comments = draft.comments || [];
+    if (!fn(draft)) return { entry, changed: false };
+    draft.has_photos = draft.photos.length > 0;
+    draft.has_links  = hasLinks(draft.content || '');
+    draft.word_count = wordCount(draft.content || '');
+    draft.comments.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    if (!draft.comments.length) delete draft.comments;
+    await Drive.saveEntry(draft);
+    fullCache.set(id, draft);
     const idx = index.entries.findIndex(e => e.id === id);
-    if (idx >= 0) index.entries[idx] = makeSummary(updated, summary.drive_file_id);
-    touchedImportIds.add(id);
-    return true;
+    const newSummary = makeSummary(draft, summary.drive_file_id);
+    if (idx >= 0) index.entries[idx] = newSummary;
+    touchedImport.set(id, newSummary);
+    return { entry: draft, changed: true };
   }
 
   // 匯入時要一併建立的日記串（批次結束時跟索引一起存）
@@ -805,22 +813,19 @@ const EntryManager = (() => {
   // 重新抓 Drive 上最新索引，只把這次匯入批次實際動過的那幾篇套進去，避免拿匯入開始時
   // （匯入過程可能長達數分鐘）載入的本機清單整包蓋過去，蓋掉這段期間其他分頁的變更
   async function saveCurrentIndex() {
-    const touchedIds = [...touchedImportIds];
-    touchedImportIds.clear();
+    const summaries = [...touchedImport.values()];
+    touchedImport.clear();
     const threads = [...pendingImportThreads.values()];
     pendingImportThreads.clear();
-    if (!touchedIds.length && !threads.length) return;
+    if (!summaries.length && !threads.length) return;
 
     await patchIndexOnDrive(fresh => {
       // 串已經存在（重複匯入）就保留殿下可能改過的標題，不覆蓋
       for (const t of threads) if (!fresh.threads[t.id]) fresh.threads[t.id] = t;
-      for (const id of touchedIds) {
-        const summary = index.entries.find(e => e.id === id);
-        if (summary) upsertRawSummaryInto(fresh, summary);
-      }
+      for (const summary of summaries) upsertRawSummaryInto(fresh, summary);
     });
   }
 
-  return { load, create, update, remove, mergeTag, getEntry, getEntryFresh, getIndex, addEntry, addImportedPhotos, addImportedVideos, addImportedExtras, addImportedThread, saveCurrentIndex, getDayMood, getAllDayMoods, setDayMood,
+  return { load, create, update, remove, mergeTag, getEntry, getEntryFresh, getIndex, addEntry, addImportedPhotos, addImportedVideos, applyImportChanges, addImportedThread, saveCurrentIndex, getDayMood, getAllDayMoods, setDayMood,
            addComment, updateComment, deleteComment, getThread, getAllThreads, getThreadEntries, getThreadInfo, createThread, renameThread, setThreadCover, deleteThread, setEntryThread, restoreFromTrash };
 })();

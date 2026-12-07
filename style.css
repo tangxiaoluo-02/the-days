@@ -2292,3 +2292,29 @@ svg.spark { width: 100%; height: 44px; display: block; }
 .cover-auto { font-size: 13px; color: var(--text-2); line-height: 1.3; }
 .cover-auto small { color: var(--text-3); font-size: 11px; }
 #thread-manage-modal button:disabled, #thread-manage-modal input:disabled { opacity: 0.6; cursor: default; }
+
+/* ── 重新匯入：需要殿下決定的勾選清單 ── */
+.import-review {
+  margin-top: 14px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.review-intro { padding: 10px 12px; font-size: 13px; color: var(--text-2); background: var(--surface-2); }
+.review-head { padding: 10px 12px 4px; font-size: 13px; font-weight: 700; color: var(--primary); }
+.review-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 12px; border-top: 1px solid var(--border); cursor: pointer; }
+.review-row input { margin-top: 3px; width: 18px; height: 18px; flex: none; accent-color: var(--primary); }
+.review-text { flex: 1; min-width: 0; font-size: 13px; color: var(--text); }
+.review-title { font-weight: 600; margin-bottom: 2px; }
+.review-line { color: var(--text-2); overflow-wrap: break-word; word-break: break-word; }
+.review-line.old { color: var(--text-3); }
+.review-line b { font-weight: 600; }
+.review-conflict {
+  display: inline-block; margin-left: 6px;
+  font-size: 11px; font-weight: 600;
+  color: #9a5b00; background: #FFF1D6;
+  padding: 1px 7px; border-radius: 50px;
+}

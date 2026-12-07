@@ -6,6 +6,21 @@ const DayOneImport = (() => {
   let _photoIndex = null;   // Map: 正規化key → zip路徑（parseZip 時一次建好）
   let _videoIndex = null;   // Map: 正規化key → zip路徑（影片，跟 _photoIndex 同一套邏輯）
   let _source = 'dayone';   // 'dayone' | 'lifelog'：目前選的備份是哪個 App 匯出的
+  let _lifelogInfo = null;  // Lifelog 解析結果（含已刪除的日記/評論清單）
+  let _importState = null;  // 匯入紀錄（Drive 上的 import_state.json）
+  let _plan = null;         // 重新匯入時「Lifelog 那邊改過/刪掉」的清單，等殿下勾選
+  let _decisions = new Set(); // 殿下勾選要套用的項目 key
+
+  // 簡單的文字指紋：內容一樣指紋就一樣，用來判斷「哪一邊改過」
+  function textHash(str) {
+    const s = String(str || '');
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36) + ':' + s.length;
+  }
+  function entryIdFor(uuid) {
+    return uuid.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32);
+  }
 
   // ── 天氣代碼 → emoji ──
   const WEATHER_EMOJI_MAP = {
@@ -75,6 +90,12 @@ const DayOneImport = (() => {
         lifelogInfo = await parseLifelog(zip, lifelogNotesPath);
         allEntries = lifelogInfo.entries;
         if (!allEntries.length) throw new Error('備份裡沒有可匯入的日記（已刪除的日記不會匯入）');
+        // 讀匯入紀錄：讀不到就停下來，不然會把殿下刪過的日記又加回來
+        await EntryManager.load();
+        try { _importState = await Drive.loadImportState(); }
+        catch (e) { throw new Error('讀取上次的匯入紀錄失敗，請檢查網路後再試一次'); }
+        _lifelogInfo = lifelogInfo;
+        _plan = await buildLifelogPlan(lifelogInfo);
       } else {
         // 找所有 JSON 日記檔（排除 __MACOSX 雜物）
         const jsonPaths = Object.keys(zip.files).filter(p =>
@@ -207,6 +228,7 @@ const DayOneImport = (() => {
         ${sourceHint}
         ${photoHint}
         ${videoHint}
+        ${_source === 'lifelog' ? renderPlan(_plan) : ''}
       `;
 
       goStep(2);
@@ -226,10 +248,13 @@ const DayOneImport = (() => {
   //  步驟 2 → 3：開始匯入
   // ══════════════════════════════════
   async function runImport() {
+    // 殿下在清單上勾了哪些（要先讀，切到下一步畫面就看不到了）
+    _decisions = new Set([...document.querySelectorAll('#import-summary .import-review input[type=checkbox]')]
+      .filter(c => c.checked).map(c => c.dataset.key));
     goStep(3);
 
     const total = _parsedEntries.length;
-    let done = 0, newCount = 0, photoOnly = 0, photoMissing = 0, extrasCount = 0, errors = 0;
+    let done = 0, newCount = 0, photoOnly = 0, photoMissing = 0, updatedCount = 0, errors = 0;
 
     const setProgress = (msg) => {
       const pct = total > 0 ? Math.round((done / total) * 100) : 0;
@@ -255,7 +280,7 @@ const DayOneImport = (() => {
         if (result === 'new')            newCount++;
         else if (result === 'photo-only') photoOnly++;
         else if (result === 'no-photos')  photoMissing++;
-        else if (result === 'extras')     extrasCount++;
+        else if (result === 'updated')    updatedCount++;
 
         done++;
         setProgress(`處理中… ${done} / ${total}`);
@@ -267,11 +292,35 @@ const DayOneImport = (() => {
       }
     }
 
-    // 批次儲存最終索引
+    // 批次儲存最終索引（一定要在下面任何其他寫索引的動作之前）
     try {
       await EntryManager.saveCurrentIndex();
     } catch (err) {
       console.error('[Import] 儲存索引失敗:', err);
+    }
+
+    // Lifelog：串名更新、殿下勾選要刪掉的日記
+    let removedCount = 0, stateSaveFailed = false;
+    if (_source === 'lifelog') {
+      setProgress('套用其他變更…');
+      for (const t of _plan.threadRenames) {
+        if (!_decisions.has(t.key)) continue;
+        try { await EntryManager.renameThread(t.threadId, t.newTitle); }
+        catch (err) { console.error('[Import] 串改名失敗:', err); errors++; }
+      }
+      const st = lifelogState();
+      for (const d of _plan.deletions) {
+        if (_decisions.has(d.key)) {
+          try { await EntryManager.remove(d.id); removedCount++; }
+          catch (err) { console.error('[Import] 刪除失敗:', err); errors++; }
+        } else if (st.entries[d.id]) {
+          st.entries[d.id].gone = true; // 殿下選擇保留：下次不再問
+        }
+      }
+      // 這份備份裡每個串目前的名字，記下來給下次比對
+      for (const t of _lifelogInfo.threadList) st.threads[t.id] = { title: t.title };
+      try { await Drive.saveImportState(_importState); }
+      catch (err) { console.error('[Import] 儲存匯入紀錄失敗:', err); stateSaveFailed = true; }
     }
 
     // 重新整理視圖
@@ -281,7 +330,8 @@ const DayOneImport = (() => {
     const lines = [];
     if (newCount > 0)      lines.push(`新增 ${newCount} 篇日記`);
     if (photoOnly > 0)     lines.push(`補充 ${photoOnly} 篇的照片／影片`);
-    if (extrasCount > 0)   lines.push(`補上 ${extrasCount} 篇的評論／日記串`);
+    if (updatedCount > 0)  lines.push(`同步更新 ${updatedCount} 篇`);
+    if (removedCount > 0)  lines.push(`${removedCount} 篇移到回收桶`);
     if (errors > 0)        lines.push(`${errors} 篇發生錯誤`);
 
     let doneText = lines.length ? lines.join('、') + ' 🎉' : '沒有需要更新的內容';
@@ -289,6 +339,9 @@ const DayOneImport = (() => {
       doneText += _source === 'lifelog'
         ? `\n\n⚠️ 有 ${photoMissing} 篇日記在 ZIP 中找不到對應的照片檔案。\n請確認備份 ZIP 沒有被手動修改或移動過檔案。`
         : `\n\n⚠️ 有 ${photoMissing} 篇日記在 ZIP 中找不到對應的照片或影片檔案。\n請重新從 Day One 匯出，並確認有勾選「包含照片」與「包含影片」。`;
+    }
+    if (stateSaveFailed) {
+      doneText += '\n\n⚠️ 匯入紀錄沒有存成功（網路問題）。日記本身已經匯入，但下次重新匯入時，你在 The Days 刪過的匯入日記可能會被加回來。';
     }
     document.getElementById('import-done-text').textContent = doneText;
     document.getElementById('import-done-text').style.whiteSpace = 'pre-wrap';
@@ -311,6 +364,12 @@ const DayOneImport = (() => {
 
     // ── 重複偵測 ──
     const existingSummary = EntryManager.getIndex().find(e => e.id === id);
+
+    if (_source === 'lifelog') {
+      const snap = lifelogState().entries[id];
+      if (existingSummary) return importLifelogExisting(dayOneEntry, id, existingSummary, snap, createdAt);
+      if (snap) return 'skip'; // 以前匯入過、殿下在 The Days 刪掉了 → 不要再加回來
+    }
 
     if (existingSummary) {
       // 已存在 → 照片、影片分開檢查，各自嘗試補充缺的那一種
@@ -343,19 +402,8 @@ const DayOneImport = (() => {
         }
       }
 
-      // 之前匯入過、但當時還沒有評論／日記串功能的話，補上去（不覆蓋殿下自己後來改的）
-      let addedExtras = false;
-      if (dayOneEntry.comments?.length || dayOneEntry.thread) {
-        if (dayOneEntry.thread) EntryManager.addImportedThread(dayOneEntry.thread);
-        addedExtras = await EntryManager.addImportedExtras(id, {
-          comments: dayOneEntry.comments || [],
-          thread_id: dayOneEntry.thread?.id || null,
-        });
-      }
-
       if (addedCount > 0) return 'photo-only';
       if (missingSomething) return 'no-photos';
-      if (addedExtras) return 'extras';
       return 'skip';
     }
 
@@ -421,14 +469,202 @@ const DayOneImport = (() => {
       location,
       word_count:  content.replace(/\s+/g, '').length,
     };
-    if (dayOneEntry.comments?.length) entry.comments = dayOneEntry.comments;
+    if (dayOneEntry.comments?.length) entry.comments = dayOneEntry.comments.map(stripComment);
     if (dayOneEntry.thread) {
       entry.thread_id = dayOneEntry.thread.id;
       EntryManager.addImportedThread(dayOneEntry.thread);
     }
 
     await EntryManager.addEntry(entry);
+    if (_source === 'lifelog') recordSnapshot(id, dayOneEntry, entry, new Set(photos.map(p => p.filename)), null);
     return 'new';
+  }
+
+  // ══════════════════════════════════
+  //  Lifelog 重新匯入：跟「匯入紀錄」比對，分清楚是哪一邊改過
+  // ══════════════════════════════════
+  function lifelogState() {
+    if (!_importState.lifelog) _importState.lifelog = { entries: {}, threads: {} };
+    _importState.lifelog.entries = _importState.lifelog.entries || {};
+    _importState.lifelog.threads = _importState.lifelog.threads || {};
+    return _importState.lifelog;
+  }
+
+  // 存進日記的評論不需要解析時才用的欄位
+  function stripComment(c) {
+    const { srcHash, ...rest } = c;
+    return rest;
+  }
+
+  // 記下「這次匯入後」兩邊的樣子：Lifelog 那邊的內容指紋、看過的照片和評論、所屬的串；
+  // The Days 這邊的內容指紋（下次用來判斷殿下有沒有在 The Days 改過）
+  function recordSnapshot(id, src, finalEntry, seenPhotos, oldSnap) {
+    const cm = {};
+    // 以前看過、這次備份裡已經沒有的評論（Lifelog 刪掉了）也留著，避免哪天又被當新的加回來
+    for (const [cid, v] of Object.entries(oldSnap?.cm || {})) cm[cid] = { ...v, gone: true };
+    for (const c of src.comments || []) {
+      const cur = (finalEntry.comments || []).find(x => x.id === c.id);
+      cm[c.id] = { sh: c.srcHash, th: cur ? textHash(cur.content) : null };
+    }
+    lifelogState().entries[id] = {
+      sh: src.srcHash,
+      th: textHash(finalEntry.content),
+      ph: [...seenPhotos],
+      cm,
+      tr: src.thread?.id || null,
+    };
+  }
+
+  async function importLifelogExisting(src, id, summary, snap, createdAt) {
+    // 照片：只補「上次匯入後 Lifelog 才新增」的（殿下在 The Days 刪掉的不會回來）
+    const seen = new Set(snap ? snap.ph : (summary.has_photos ? src.photos.map(p => p.identifier) : []));
+    const newPhotos = src.photos.filter(p => !seen.has(p.identifier));
+    const uploaded = newPhotos.length ? await uploadPhotos(newPhotos, createdAt) : [];
+    uploaded.forEach(p => seen.add(p.filename));
+
+    const deletedHere = new Set(_plan.commentDeletions.filter(d => d.entryId === id && _decisions.has(d.key)).map(d => d.commentId));
+    const newTr = src.thread?.id || null;
+
+    const { entry: finalEntry, changed } = await EntryManager.applyImportChanges(id, entry => {
+      let ch = false;
+      // 新照片
+      const names = new Set(entry.photos.map(p => p.filename));
+      for (const p of uploaded) if (!names.has(p.filename)) { entry.photos.push(p); ch = true; }
+
+      // 評論：新的補上；殿下勾選的修改套用；殿下勾選的刪除移除
+      for (const c of src.comments || []) {
+        const s = snap?.cm?.[c.id];
+        const cur = entry.comments.find(x => x.id === c.id);
+        if (!s) {
+          if (!cur) { entry.comments.push(stripComment(c)); ch = true; }
+        } else if (cur && c.srcHash !== s.sh && _decisions.has('c:' + c.id)) {
+          cur.content = c.content;
+          cur.updated_at = c.updated_at;
+          ch = true;
+        }
+      }
+      if (deletedHere.size) {
+        const before = entry.comments.length;
+        entry.comments = entry.comments.filter(c => !deletedHere.has(c.id));
+        if (entry.comments.length !== before) ch = true;
+      }
+
+      // 內文：殿下勾選要用 Lifelog 新版的
+      if (_decisions.has('e:' + id) && entry.content !== src.text.trim()) {
+        entry.content = src.text.trim();
+        entry.updated_at = toLocal(src.modifiedDate || src.creationDate);
+        ch = true;
+      }
+
+      // 日記串：Lifelog 換了串，而且殿下沒在 The Days 動過這篇的串 → 跟著換
+      if (snap) {
+        if (newTr !== snap.tr && (entry.thread_id || null) === snap.tr) {
+          if (newTr) { entry.thread_id = newTr; EntryManager.addImportedThread(src.thread); }
+          else delete entry.thread_id;
+          ch = true;
+        }
+      } else if (newTr && !entry.thread_id) {
+        // 第一次有匯入紀錄（以前的版本匯入的）：只補上沒有的串
+        entry.thread_id = newTr;
+        EntryManager.addImportedThread(src.thread);
+        ch = true;
+      }
+      return ch;
+    });
+
+    // 殿下勾選刪掉、或在 Lifelog 刪掉但殿下保留的評論，都記成「看過了」
+    const nextSnapSrc = { ...src, comments: src.comments || [] };
+    recordSnapshot(id, nextSnapSrc, finalEntry, seen, snap);
+    for (const d of _plan.commentDeletions) {
+      if (d.entryId === id) lifelogState().entries[id].cm[d.commentId] = { gone: true };
+    }
+
+    if (newPhotos.length && uploaded.length < newPhotos.length && !changed) return 'no-photos';
+    return changed ? 'updated' : 'skip';
+  }
+
+  // 找出「Lifelog 那邊改過/刪掉」需要殿下決定的項目
+  async function buildLifelogPlan(info) {
+    const st = lifelogState();
+    const byId = new Map(EntryManager.getIndex().map(e => [e.id, e]));
+    const plan = { edits: [], commentEdits: [], threadRenames: [], deletions: [], commentDeletions: [] };
+
+    for (const e of info.entries) {
+      const id = entryIdFor(e.uuid);
+      const snap = st.entries[id], sum = byId.get(id);
+      if (!snap || !sum) continue; // 全新的、或殿下在 The Days 刪掉的 → 不用問
+      const textChanged = e.srcHash !== snap.sh;
+      const changedComments = (e.comments || []).filter(c => snap.cm?.[c.id]?.sh && c.srcHash !== snap.cm[c.id].sh);
+      const lifelogDeletedComments = info.deletedComments.filter(d => d.entryId === id && snap.cm?.[d.commentId] && !snap.cm[d.commentId].gone);
+      if (!textChanged && !changedComments.length && !lifelogDeletedComments.length) continue;
+
+      let full;
+      try { full = await EntryManager.getEntryFresh(id); } catch { continue; }
+      const date = sum.created_at;
+      if (textChanged) {
+        const conflict = textHash(full.content) !== snap.th;
+        plan.edits.push({ key: 'e:' + id, id, date, conflict, newText: e.text, curText: full.content });
+      }
+      for (const c of changedComments) {
+        const cur = (full.comments || []).find(x => x.id === c.id);
+        if (!cur) continue; // 殿下在 The Days 刪掉了這則評論
+        const conflict = textHash(cur.content) !== snap.cm[c.id].th;
+        plan.commentEdits.push({ key: 'c:' + c.id, id, date, conflict, newText: c.content, curText: cur.content });
+      }
+      for (const d of lifelogDeletedComments) {
+        const cur = (full.comments || []).find(x => x.id === d.commentId);
+        if (!cur) continue;
+        plan.commentDeletions.push({ key: 'cd:' + d.commentId, entryId: id, commentId: d.commentId, date, curText: cur.content });
+      }
+    }
+
+    // 整篇在 Lifelog 被刪掉的日記
+    for (const id of info.deletedEntryIds) {
+      const snap = st.entries[id], sum = byId.get(id);
+      if (!snap || !sum || snap.gone) continue;
+      plan.deletions.push({ key: 'd:' + id, id, date: sum.created_at, curText: sum.preview || '' });
+    }
+    // 整篇被刪掉的日記底下的評論，不另外問（跟著日記走）
+    const deletedSet = new Set(info.deletedEntryIds);
+    plan.commentDeletions = plan.commentDeletions.filter(d => !deletedSet.has(d.entryId));
+
+    // 串名：Lifelog 改了名字
+    for (const t of info.threadList) {
+      const s = st.threads[t.id], cur = EntryManager.getThread(t.id);
+      if (!s || !cur || s.title === t.title || cur.title === t.title) continue;
+      plan.threadRenames.push({ key: 't:' + t.id, threadId: t.id, newTitle: t.title, curTitle: cur.title, conflict: cur.title !== s.title });
+    }
+    return plan;
+  }
+
+  // 「需要殿下決定」的勾選清單
+  function renderPlan(plan) {
+    if (!plan) return '';
+    const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const short = s => esc(String(s || '').replace(/\s+/g, ' ').trim().slice(0, 70)) || '（無文字）';
+    const day = iso => new Date(iso).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' });
+    const row = (key, checked, title, body) => `
+      <label class="review-row">
+        <input type="checkbox" data-key="${esc(key)}" ${checked ? 'checked' : ''}>
+        <div class="review-text"><div class="review-title">${title}</div>${body}</div>
+      </label>`;
+    const both = c => c ? '<span class="review-conflict">兩邊都改過</span>' : '';
+    const diff = it => `<div class="review-line"><b>Lifelog 新版：</b>${short(it.newText)}</div>
+                        <div class="review-line old"><b>The Days 目前：</b>${short(it.curText)}</div>`;
+
+    const sections = [];
+    if (plan.edits.length) sections.push(`<div class="review-head">✏️ Lifelog 修改過的日記（勾選＝用 Lifelog 新版取代）</div>` +
+      plan.edits.map(it => row(it.key, !it.conflict, `${day(it.date)} ${both(it.conflict)}`, diff(it))).join(''));
+    if (plan.commentEdits.length) sections.push(`<div class="review-head">💬 Lifelog 修改過的評論（勾選＝用新版取代）</div>` +
+      plan.commentEdits.map(it => row(it.key, !it.conflict, `${day(it.date)} 那篇的評論 ${both(it.conflict)}`, diff(it))).join(''));
+    if (plan.threadRenames.length) sections.push(`<div class="review-head">🧵 Lifelog 改了串名（勾選＝跟著改）</div>` +
+      plan.threadRenames.map(it => row(it.key, !it.conflict, `「${esc(it.curTitle)}」→「${esc(it.newTitle)}」 ${both(it.conflict)}`, '')).join(''));
+    if (plan.deletions.length) sections.push(`<div class="review-head">🗑️ Lifelog 已刪除的日記（勾選＝移到回收桶，不勾＝保留）</div>` +
+      plan.deletions.map(it => row(it.key, false, day(it.date), `<div class="review-line">${short(it.curText)}</div>`)).join(''));
+    if (plan.commentDeletions.length) sections.push(`<div class="review-head">🗑️ Lifelog 已刪除的評論（勾選＝刪除，不勾＝保留）</div>` +
+      plan.commentDeletions.map(it => row(it.key, false, `${day(it.date)} 那篇的評論`, `<div class="review-line">${short(it.curText)}</div>`)).join(''));
+    if (!sections.length) return '';
+    return `<div class="import-review"><div class="review-intro">這份備份跟上次匯入時比，有些地方在 Lifelog 改過或刪掉了，請勾選要怎麼處理：</div>${sections.join('')}</div>`;
   }
 
   // ── 上傳一篇 entry 的所有照片，回傳 photo 物件陣列 ──
@@ -783,12 +1019,16 @@ const DayOneImport = (() => {
       // 評論 → The Days 的評論區（不再接在內文後面）；id 固定，重複匯入不會重複
       const comments = (commentsByNote.get(n.id) || [])
         .sort((a, b) => a.createTime - b.createTime)
-        .map(c => ({
-          id: 'll' + c.id,
-          content: deltaToMarkdown(c.content),
-          created_at: toLocal(usToISO(c.createTime)),
-          updated_at: toLocal(usToISO(c.updateTime || c.createTime)),
-        }))
+        .map(c => {
+          const content = deltaToMarkdown(c.content);
+          return {
+            id: 'll' + c.id,
+            content,
+            created_at: toLocal(usToISO(c.createTime)),
+            updated_at: toLocal(usToISO(c.updateTime || c.createTime)),
+            srcHash: textHash(content),
+          };
+        })
         .filter(c => c.content.trim());
 
       // 屬於哪個串：子篇看 parentID，有內容的串頭就是自己
@@ -827,12 +1067,19 @@ const DayOneImport = (() => {
         location,
         comments,
         thread: threadKey ? threads.get(threadKey) : null,
+        srcHash: textHash(text.trim()),
       });
     }
 
+    // 重新匯入時比對用：在 Lifelog 被刪掉的日記和評論
+    const deletedEntryIds = notes.filter(n => n.deletedTime).map(n => entryIdFor('ll' + n.id));
+    const deletedComments = comments.filter(c => c.deletedTime && c.noteID)
+      .map(c => ({ entryId: entryIdFor('ll' + c.noteID), commentId: 'll' + c.id }));
+    const threadList = [...threads.values()];
+
     const threadCount  = new Set(entries.filter(e => e.thread).map(e => e.thread.id)).size;
     const commentCount = entries.reduce((n, e) => n + e.comments.length, 0);
-    return { entries, skippedDeleted, skippedEmpty, otherMedia, threadCount, commentCount };
+    return { entries, skippedDeleted, skippedEmpty, otherMedia, threadCount, commentCount, deletedEntryIds, deletedComments, threadList };
   }
 
   // ══════════════════════════════════
@@ -851,6 +1098,10 @@ const DayOneImport = (() => {
   function openImportModal() {
     _parsedEntries = [];
     _source = 'dayone';
+    _lifelogInfo = null;
+    _importState = null;
+    _plan = null;
+    _decisions = new Set();
     _zipFile = null;
     _photoIndex = null;
     _videoIndex = null;
