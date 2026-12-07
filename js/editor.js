@@ -1,6 +1,7 @@
 // ── 日記編輯器模組 ──
 const Editor = (() => {
   let editingId    = null;   // null = 新增，有值 = 編輯
+  let newThreadId  = null;   // 新增日記時要直接放進的日記串（從日記串頁按「在這串寫一篇」）
   let pendingPhotos = [];    // { file, previewUrl, exifTime, compress }
   let keepPhotoIds  = [];    // 編輯時保留的舊照片 drive_file_id
   let pendingVideos = [];    // { file, previewUrl }（影片不壓縮，原檔上傳）
@@ -77,13 +78,16 @@ const Editor = (() => {
   // ── 開啟編輯器 ──
   async function open(entry = null, opts = {}) {
     editingId    = entry?.id || null;
+    newThreadId  = entry ? null : (opts.threadId || null); // 從日記串頁新增的，存檔時放進那個串
     pendingPhotos = [];
     keepPhotoIds  = [];
     pendingVideos = [];
     keepVideoIds  = [];
     selectedTags  = entry ? [...(entry.tags || [])] : [];
 
-    document.getElementById('editor-title').textContent = entry ? '編輯日記' : '新增日記';
+    const newThread = newThreadId ? EntryManager.getThread(newThreadId) : null;
+    document.getElementById('editor-title').textContent =
+      entry ? '編輯日記' : newThread ? `新增日記・🧵 ${newThread.title}` : '新增日記';
 
     // 設定時間：編輯既有日記用原本的時間；新增日記如果有指定預設日期（例如月曆頁選了
     // 某一天再按新增，方便補記），用「那天＋現在的時分」；否則就是現在
@@ -657,6 +661,7 @@ const Editor = (() => {
       keepVideoIds,
       weather:       Editor._pendingWeather,
       location:      Editor._pendingLocation,
+      thread_id:     editingId ? undefined : newThreadId,
     };
 
     // 新增／編輯都一樣：立即關閉、立即顯示，照片在背景上傳

@@ -217,6 +217,8 @@ const EntryManager = (() => {
       location:  data.location || null,
       word_count: wordCount(data.content || ''),
     };
+    // 從日記串頁按「在這串寫一篇」新增的，直接放進那個串
+    if (data.thread_id) entry.thread_id = data.thread_id;
 
     // ① 立即更新本機，讓 UI 馬上刷新
     fullCache.set(id, entry);
@@ -614,6 +616,44 @@ const EntryManager = (() => {
     });
   }
 
+  // ── 日記串：書架用的整理資訊（篇數、日期範圍、封面）──
+  // 封面：殿下手動指定的優先；沒指定就用串裡「最新一篇有照片的日記」的第一張
+  function getThreadInfo(threadId) {
+    const thread  = getThread(threadId);
+    if (!thread) return null;
+    const entries = getThreadEntries(threadId);
+    const first   = entries[0]?.created_at || null;
+    const last    = entries[entries.length - 1]?.created_at || null;
+    let autoCover = null;
+    for (let i = entries.length - 1; i >= 0 && !autoCover; i--) {
+      autoCover = entries[i].first_photo || entries[i].photo_ids?.[0] || null;
+    }
+    return { thread, entries, first, last, count: entries.length,
+             cover: thread.cover_photo || autoCover, autoCover,
+             sortKey: last || thread.created_at };
+  }
+
+  // ── 日記串：指定封面（photoId 給 null = 改回自動）──
+  async function setThreadCover(threadId, photoId) {
+    await ensureLoaded();
+    await patchIndexOnDrive(fresh => {
+      const t = fresh.threads[threadId];
+      if (!t) return;
+      if (photoId) fresh.threads[threadId] = { ...t, cover_photo: photoId };
+      else { const { cover_photo, ...rest } = t; fresh.threads[threadId] = rest; }
+    });
+  }
+
+  // ── 日記串：刪除整個串（日記本身都保留，只是不再屬於這個串）──
+  // 一篇一篇移出，中途失敗就停下來丟錯誤；已經移出的不會回不去，再按一次可以接著做完
+  async function deleteThread(threadId) {
+    await ensureLoaded();
+    for (const s of getThreadEntries(threadId)) {
+      await _modifyEntry(s.id, entry => { delete entry.thread_id; return entry; });
+    }
+    await patchIndexOnDrive(fresh => { delete fresh.threads[threadId]; });
+  }
+
   // ── 日記串：把一篇日記放進某個串（threadId 給 null = 移出串）──
   // 移出後如果那個串已經一篇都不剩，串本身也一起刪掉，不留空串。
   async function setEntryThread(entryId, threadId) {
@@ -782,5 +822,5 @@ const EntryManager = (() => {
   }
 
   return { load, create, update, remove, mergeTag, getEntry, getEntryFresh, getIndex, addEntry, addImportedPhotos, addImportedVideos, addImportedExtras, addImportedThread, saveCurrentIndex, getDayMood, getAllDayMoods, setDayMood,
-           addComment, updateComment, deleteComment, getThread, getAllThreads, getThreadEntries, createThread, renameThread, setEntryThread, restoreFromTrash };
+           addComment, updateComment, deleteComment, getThread, getAllThreads, getThreadEntries, getThreadInfo, createThread, renameThread, setThreadCover, deleteThread, setEntryThread, restoreFromTrash };
 })();

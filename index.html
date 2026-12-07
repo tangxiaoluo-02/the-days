@@ -4,15 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>The Days</title>
-  <link rel="icon" href="icon.svg?v=20261208a" type="image/svg+xml">
-  <link rel="icon" href="icons/favicon-32.png?v=20261208a" sizes="32x32">
-  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=20261208a">
-  <link rel="manifest" href="manifest.json?v=20261208a">
+  <link rel="icon" href="icon.svg?v=20261208b" type="image/svg+xml">
+  <link rel="icon" href="icons/favicon-32.png?v=20261208b" sizes="32x32">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=20261208b">
+  <link rel="manifest" href="manifest.json?v=20261208b">
   <meta name="theme-color" content="#3FC7D6">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="The Days">
-  <link rel="stylesheet" href="style.css?v=20261208a">
+  <link rel="stylesheet" href="style.css?v=20261208b">
   <link rel="stylesheet" href="https://uicdn.toast.com/editor/latest/toastui-editor.min.css">
   <link rel="stylesheet" href="https://uicdn.toast.com/tui-color-picker/latest/tui-color-picker.min.css">
   <link rel="stylesheet" href="https://uicdn.toast.com/editor-plugin-color-syntax/latest/toastui-editor-plugin-color-syntax.min.css">
@@ -28,7 +28,7 @@
   <!-- ── 登入畫面 ── -->
   <div id="login-screen">
     <div class="login-box">
-      <img class="login-icon" src="icon.svg?v=20261208a" alt="The Days">
+      <img class="login-icon" src="icon.svg?v=20261208b" alt="The Days">
       <h1>The Days</h1>
       <p>你的私人日記空間</p>
       <button id="login-btn">以 Google 帳號登入</button>
@@ -42,7 +42,7 @@
     <!-- 側邊導航 -->
     <aside id="app-sidebar">
       <div class="brand">
-        <img class="app-logo" src="icon.svg?v=20261208a" alt="The Days">
+        <img class="app-logo" src="icon.svg?v=20261208b" alt="The Days">
         <span class="app-title">The Days</span>
       </div>
 
@@ -63,9 +63,9 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
           <span>新增日記</span>
         </button>
-        <button class="tab" data-view="gallery">
-          <svg class="tab-ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
-          <span class="tab-label">畫廊</span>
+        <button class="tab" data-view="threads">
+          <svg class="tab-ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5V5a2 2 0 0 1 2-2h3v18H6a2 2 0 0 1-2-1.5Z"/><path d="M9 3h4v18H9"/><path d="m14.5 4.2 3.6-.9 3.4 16.4-3.6.9Z"/></svg>
+          <span class="tab-label">日記串</span>
         </button>
         <button id="search-btn" class="tab" title="搜尋">
           <svg class="tab-ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
@@ -85,6 +85,10 @@
             <span id="user-name"></span>
           </div>
           <div class="menu-divider"></div>
+          <button id="gallery-menu-btn" class="menu-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+            畫廊
+          </button>
           <button id="stats-btn" class="menu-item">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
             寫作統計
@@ -179,6 +183,29 @@
       </div>
 
       <!-- 畫廊視圖 -->
+      <div id="threads-view" class="view hidden">
+        <div class="threads-toolbar">
+          <div class="threads-search-wrap">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            <input type="search" id="threads-search" placeholder="搜尋日記串名稱" autocomplete="off">
+          </div>
+          <div id="threads-layout-toggle" class="threads-layout-toggle">
+            <button data-layout="grid" title="格狀">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            </button>
+            <button data-layout="list" title="清單">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="1"/><rect x="3" y="14" width="18" height="6" rx="1"/></svg>
+            </button>
+          </div>
+          <button id="threads-new-btn" class="threads-new-btn">＋ 開新串</button>
+        </div>
+        <div id="threads-container" class="threads-grid"></div>
+        <div id="threads-empty" class="empty-state hidden">
+          <div class="empty-icon">📚</div>
+          <p></p>
+        </div>
+      </div>
+
       <div id="gallery-view" class="view hidden">
         <div id="gallery-container"></div>
         <div id="gallery-empty" class="empty-state hidden">
@@ -306,18 +333,55 @@
   </div>
 
   <!-- ══════════════════════════════════════
-       日記串：看整串
+       日記串：整頁閱讀
   ══════════════════════════════════════ -->
-  <div id="thread-modal" class="modal hidden">
+  <div id="thread-page" class="hidden">
+    <div id="thread-page-header">
+      <button id="thread-page-back" title="返回">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 5-7 7 7 7"/></svg>
+      </button>
+      <div class="thread-page-header-text">
+        <div id="thread-page-title"></div>
+        <div id="thread-page-sub"></div>
+      </div>
+      <button id="thread-page-manage" title="改名／換封面／刪除">⋯</button>
+    </div>
+    <div id="thread-page-body">
+      <div id="thread-page-cover" class="thread-page-cover hidden"></div>
+      <div class="thread-page-inner">
+        <button id="thread-page-write" class="thread-page-write">＋ 在這串寫一篇</button>
+        <div id="thread-page-list" class="thread-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════════════════════════
+       日記串：改名／換封面／刪除
+  ══════════════════════════════════════ -->
+  <div id="thread-manage-modal" class="modal hidden">
     <div class="modal-backdrop"></div>
-    <div class="modal-box thread-box">
+    <div class="modal-box thread-picker-box">
       <div class="modal-header">
-        <h3 id="thread-modal-title">🧵 日記串</h3>
+        <h3>🧵 日記串設定</h3>
         <div class="modal-header-actions">
-          <button class="modal-close" data-modal="thread-modal">✕</button>
+          <button class="modal-close" data-modal="thread-manage-modal">✕</button>
         </div>
       </div>
-      <div id="thread-modal-list" class="thread-list"></div>
+      <div class="thread-picker-section">
+        <div class="thread-picker-label">串的名稱</div>
+        <div class="thread-picker-cur-row">
+          <input type="text" id="thread-manage-title" maxlength="60" autocomplete="off">
+          <button id="thread-manage-rename" class="btn-ghost">改名</button>
+        </div>
+      </div>
+      <div class="thread-picker-section">
+        <div class="thread-picker-label">封面（點一張照片就會換上）</div>
+        <div id="thread-manage-covers" class="cover-grid"></div>
+        <p id="thread-manage-no-photos" class="thread-picker-empty hidden">這個串裡還沒有照片，先用預設的淡藍色封面</p>
+      </div>
+      <div class="thread-picker-section">
+        <button id="thread-manage-delete" class="thread-leave-btn">刪除這個日記串（日記本身會保留）</button>
+      </div>
     </div>
   </div>
 
@@ -602,23 +666,24 @@
   <script src="https://uicdn.toast.com/editor/latest/toastui-editor-all.min.js"></script>
   <script src="https://uicdn.toast.com/editor/latest/i18n/zh-tw.min.js"></script>
   <script src="https://uicdn.toast.com/editor-plugin-color-syntax/latest/toastui-editor-plugin-color-syntax.min.js"></script>
-  <script src="js/config.js?v=20261208a"></script>
-  <script src="js/auth.js?v=20261208a"></script>
-  <script src="js/drive.js?v=20261208a"></script>
-  <script src="js/entry.js?v=20261208a"></script>
-  <script src="js/editor.js?v=20261208a"></script>
-  <script src="js/timeline.js?v=20261208a"></script>
-  <script src="js/calendar.js?v=20261208a"></script>
-  <script src="js/gallery.js?v=20261208a"></script>
-  <script src="js/tags.js?v=20261208a"></script>
-  <script src="js/smart-tag-picker.js?v=20261208a"></script>
-  <script src="js/search.js?v=20261208a"></script>
-  <script src="js/weather.js?v=20261208a"></script>
-  <script src="js/stats.js?v=20261208a"></script>
-  <script src="js/today.js?v=20261208a"></script>
-  <script src="js/time-tunnel.js?v=20261208a"></script>
-  <script src="js/import.js?v=20261208a"></script>
-  <script src="js/app.js?v=20261208a"></script>
+  <script src="js/config.js?v=20261208b"></script>
+  <script src="js/auth.js?v=20261208b"></script>
+  <script src="js/drive.js?v=20261208b"></script>
+  <script src="js/entry.js?v=20261208b"></script>
+  <script src="js/editor.js?v=20261208b"></script>
+  <script src="js/timeline.js?v=20261208b"></script>
+  <script src="js/calendar.js?v=20261208b"></script>
+  <script src="js/gallery.js?v=20261208b"></script>
+  <script src="js/tags.js?v=20261208b"></script>
+  <script src="js/smart-tag-picker.js?v=20261208b"></script>
+  <script src="js/search.js?v=20261208b"></script>
+  <script src="js/weather.js?v=20261208b"></script>
+  <script src="js/stats.js?v=20261208b"></script>
+  <script src="js/today.js?v=20261208b"></script>
+  <script src="js/time-tunnel.js?v=20261208b"></script>
+  <script src="js/threads.js?v=20261208b"></script>
+  <script src="js/import.js?v=20261208b"></script>
+  <script src="js/app.js?v=20261208b"></script>
 
 </body>
 </html>

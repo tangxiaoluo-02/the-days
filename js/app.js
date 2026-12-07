@@ -123,6 +123,13 @@ const App = (() => {
       });
     });
 
+    // 畫廊（從「更多」選單進去；底部選單原本的位置換成日記串）
+    document.getElementById('gallery-menu-btn').addEventListener('click', () => {
+      document.getElementById('settings-menu').classList.add('hidden');
+      document.querySelectorAll('.view-tabs .tab[data-view]').forEach(b => b.classList.remove('active'));
+      switchView('gallery');
+    });
+
     // 新增日記
     document.getElementById('new-entry-btn').addEventListener('click', () => {
       // 在月曆頁選了某一天再按新增，直接帶入那天的日期，方便補記過去的日記，
@@ -395,6 +402,7 @@ const App = (() => {
     if (currentView === 'timeline') Timeline.render(entries);
     if (currentView === 'calendar') Calendar.render(entries);
     if (currentView === 'gallery')  Gallery.render(entries);
+    if (currentView === 'threads')  ThreadShelf.render();
     Stats.renderMini(entries);
 
     // 疊在畫面最上層的全版頁面（搜尋／時光隧道）如果目前開著，也要一起刷新，
@@ -405,6 +413,7 @@ const App = (() => {
     if (!document.getElementById('time-tunnel-page').classList.contains('hidden')) {
       TimeTunnel.refresh(entries);
     }
+    ThreadPage.refresh(); // 日記串整頁閱讀開著的話也要更新（沒開著會自己略過）
   }
 
   // ════════════════════════
@@ -600,60 +609,12 @@ const App = (() => {
       const target = list[pos + Number(b.dataset.dir)];
       if (target) viewEntry(target.id);
     }));
-    bar.querySelector('.thread-title-btn').addEventListener('click', () => openThreadModal(thread.id));
+    bar.querySelector('.thread-title-btn').addEventListener('click', () => {
+      closeModal('view-modal');
+      ThreadPage.open(thread.id);
+    });
     bar.querySelector('.thread-settings').addEventListener('click', () => openThreadPicker(entry));
     el.appendChild(bar);
-  }
-
-  // ── 看整串：照時間由舊到新，一篇接一篇往下讀 ──
-  async function openThreadModal(threadId) {
-    const thread = EntryManager.getThread(threadId);
-    if (!thread) return;
-    const list = EntryManager.getThreadEntries(threadId);
-    document.getElementById('thread-modal-title').textContent = `🧵 ${thread.title}（${list.length} 篇）`;
-    const box = document.getElementById('thread-modal-list');
-    box.innerHTML = '<p class="thread-loading">載入中…</p>';
-    openModal('thread-modal');
-    box.parentElement.scrollTop = 0;
-
-    const entries = await Promise.all(list.map(s => EntryManager.getEntry(s.id).catch(() => null)));
-    box.innerHTML = '';
-    entries.forEach((entry, i) => {
-      const summary = list[i];
-      const item = document.createElement('div');
-      item.className = 'thread-item';
-      const head = document.createElement('div');
-      head.className = 'thread-item-head';
-      head.innerHTML = `<span class="thread-item-num">${i + 1}</span><span>${escText(formatFullTime(summary.created_at))}</span>`;
-      const open = document.createElement('button');
-      open.className = 'thread-item-open';
-      open.textContent = '打開這篇 ›';
-      open.addEventListener('click', () => { closeModal('thread-modal'); viewEntry(summary.id); });
-      head.appendChild(open);
-      item.appendChild(head);
-
-      const body = document.createElement('div');
-      body.className = 'markdown-body thread-item-body';
-      body.innerHTML = entry ? Editor.renderMarkdown(entry.content || '') : '<p>（載入失敗）</p>';
-      item.appendChild(body);
-
-      const thumbs = renderEntryThumbs(summary);
-      if (thumbs) item.appendChild(thumbs);
-
-      if (entry?.comments?.length) {
-        const c = document.createElement('div');
-        c.className = 'thread-item-comments';
-        for (const cm of entry.comments) {
-          const row = document.createElement('div');
-          row.className = 'comment-item';
-          row.innerHTML = `<div class="comment-time">💬 ${escText(formatFullTime(cm.created_at))}</div>
-            <div class="markdown-body comment-body">${Editor.renderMarkdown(cm.content || '')}</div>`;
-          c.appendChild(row);
-        }
-        item.appendChild(c);
-      }
-      box.appendChild(item);
-    });
   }
 
   // ── 加入／換串／改名／移出 ──
@@ -692,10 +653,10 @@ const App = (() => {
     listEl.innerHTML = '';
     const threads = EntryManager.getAllThreads()
       .filter(t => t.id !== current?.id)
-      .map(t => ({ t, list: EntryManager.getThreadEntries(t.id) }))
-      .filter(x => x.list.length)
-      // 最近有寫的串排前面
-      .sort((a, b) => b.list[b.list.length - 1].created_at.localeCompare(a.list[a.list.length - 1].created_at));
+      .map(t => ({ t, info: EntryManager.getThreadInfo(t.id) }))
+      .map(x => ({ ...x, list: x.info.entries }))
+      // 最近有寫的串排前面（還沒有日記的串用建立時間）
+      .sort((a, b) => b.info.sortKey.localeCompare(a.info.sortKey));
     if (!threads.length) {
       listEl.innerHTML = '<p class="thread-picker-empty">還沒有其他日記串</p>';
     }
@@ -1085,5 +1046,5 @@ const App = (() => {
     SmartTagPicker.init();
   });
 
-  return { toast, showLoading, hideLoading, refreshCurrentView, viewEntry, closeSearchPage, openSearchWithTag, openThreadModal };
+  return { toast, showLoading, hideLoading, refreshCurrentView, viewEntry, closeSearchPage, openSearchWithTag };
 })();
