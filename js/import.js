@@ -130,10 +130,13 @@ const DayOneImport = (() => {
         _photoIndex.set(basename.toLowerCase(), zipPath);
       }
       let zipImageCount = new Set(_photoIndex.values()).size; // 實際圖片檔數量
+      // Lifelog：評論裡的附件也算進來
+      const allPhotosOf = e => [...(e.photos || []), ...(e.comments || []).flatMap(c => c.srcPhotos || [])];
+      const allVideosOf = e => [...(e.videos || []), ...(e.comments || []).flatMap(c => c.srcVideos || [])];
       if (_source === 'lifelog') {
         // Lifelog 備份裡還有大頭貼之類沒被日記引用的圖，只算日記真的用到、且找得到檔案的
         zipImageCount = allEntries.reduce(
-          (n, e) => n + e.photos.filter(p => _photoIndex.has(p.identifier.toLowerCase())).length, 0);
+          (n, e) => n + allPhotosOf(e).filter(p => _photoIndex.has(p.identifier.toLowerCase())).length, 0);
       }
 
       // ── 掃描 ZIP 中的實際影片檔，建立索引（跟照片同一套邏輯）──
@@ -147,11 +150,17 @@ const DayOneImport = (() => {
         _videoIndex.set(nameNoExt, zipPath);
         _videoIndex.set(basename.toLowerCase(), zipPath);
       }
-      const zipVideoCount = new Set(_videoIndex.values()).size;
+      let zipVideoCount = new Set(_videoIndex.values()).size;
 
       // 計算 JSON 記錄的照片/影片數
-      const totalPhotos = allEntries.reduce((sum, e) => sum + (e.photos?.length || 0), 0);
-      const totalVideos = allEntries.reduce((sum, e) => sum + (e.videos?.length || 0), 0);
+      const totalPhotos = allEntries.reduce((sum, e) => sum + allPhotosOf(e).length, 0);
+      const totalVideos = allEntries.reduce((sum, e) => sum + allVideosOf(e).length, 0);
+      const totalLive   = allEntries.reduce((sum, e) => sum + allPhotosOf(e).filter(p => p.live).length, 0);
+      if (_source === 'lifelog') {
+        // 原況照片的小影片也放在 video/ 資料夾，這裡只算「一般影片」真的找得到的
+        zipVideoCount = allEntries.reduce(
+          (n, e) => n + allVideosOf(e).filter(v => _videoIndex.has(v.identifier.toLowerCase())).length, 0);
+      }
 
       // 日期範圍
       const dates = allEntries.map(e => e.creationDate).filter(Boolean).sort();
@@ -171,7 +180,7 @@ const DayOneImport = (() => {
           sourceHint += `<div class="import-photo-hint ok">🧵 會一起還原 ${parts.join('、')}</div>`;
         }
         if (lifelogInfo.otherMedia > 0) {
-          sourceHint += `<div class="import-photo-hint warn">⚠️ 有 ${lifelogInfo.otherMedia} 個影片／語音附件，目前不支援匯入（文字與照片不受影響）</div>`;
+          sourceHint += `<div class="import-photo-hint warn">⚠️ 有 ${lifelogInfo.otherMedia} 個語音或其他附件，目前不支援匯入（文字、照片、影片不受影響）</div>`;
         }
       }
 
@@ -226,6 +235,7 @@ const DayOneImport = (() => {
         </div>
         <div class="import-date-range">📅 ${dateFrom} ～ ${dateTo}</div>
         ${sourceHint}
+        ${totalLive ? `<div class="import-photo-hint ok">✨ 其中 ${totalLive} 張是原況照片（會動的照片），會保留動態</div>` : ''}
         ${photoHint}
         ${videoHint}
         ${_source === 'lifelog' ? renderPlan(_plan) : ''}
@@ -469,14 +479,17 @@ const DayOneImport = (() => {
       location,
       word_count:  content.replace(/\s+/g, '').length,
     };
-    if (dayOneEntry.comments?.length) entry.comments = dayOneEntry.comments.map(stripComment);
+    if (dayOneEntry.comments?.length) {
+      entry.comments = [];
+      for (const c of dayOneEntry.comments) entry.comments.push(await withCommentMedia(c, createdAt));
+    }
     if (dayOneEntry.thread) {
       entry.thread_id = dayOneEntry.thread.id;
       EntryManager.addImportedThread(dayOneEntry.thread);
     }
 
     await EntryManager.addEntry(entry);
-    if (_source === 'lifelog') recordSnapshot(id, dayOneEntry, entry, new Set(photos.map(p => p.filename)), null);
+    if (_source === 'lifelog') recordSnapshot(id, dayOneEntry, entry, new Set(photos.map(p => p.filename)), new Set(videos.map(v => v.filename)), null);
     return 'new';
   }
 
@@ -492,24 +505,38 @@ const DayOneImport = (() => {
 
   // 存進日記的評論不需要解析時才用的欄位
   function stripComment(c) {
-    const { srcHash, ...rest } = c;
+    const { srcHash, srcPhotos, srcVideos, ...rest } = c;
     return rest;
+  }
+
+  // 評論＋它的附件（上傳後換成 The Days 的 photos/videos 格式）
+  async function withCommentMedia(c, createdAt, skip = new Set()) {
+    const out = stripComment(c);
+    const photos = await uploadPhotos((c.srcPhotos || []).filter(p => !skip.has(p.identifier)), createdAt);
+    const videos = await uploadVideos((c.srcVideos || []).filter(v => !skip.has(v.identifier)), createdAt);
+    if (photos.length) out.photos = photos;
+    if (videos.length) out.videos = videos;
+    return out;
   }
 
   // 記下「這次匯入後」兩邊的樣子：Lifelog 那邊的內容指紋、看過的照片和評論、所屬的串；
   // The Days 這邊的內容指紋（下次用來判斷殿下有沒有在 The Days 改過）
-  function recordSnapshot(id, src, finalEntry, seenPhotos, oldSnap) {
+  function recordSnapshot(id, src, finalEntry, seenPhotos, seenVideos, oldSnap) {
     const cm = {};
     // 以前看過、這次備份裡已經沒有的評論（Lifelog 刪掉了）也留著，避免哪天又被當新的加回來
     for (const [cid, v] of Object.entries(oldSnap?.cm || {})) cm[cid] = { ...v, gone: true };
     for (const c of src.comments || []) {
       const cur = (finalEntry.comments || []).find(x => x.id === c.id);
-      cm[c.id] = { sh: c.srcHash, th: cur ? textHash(cur.content) : null };
+      // md：這則評論「已經處理過」的附件檔名（有成功上傳的；殿下之後刪掉也不會再加回來）
+      const md = new Set(oldSnap?.cm?.[c.id]?.md || []);
+      for (const m of [...(cur?.photos || []), ...(cur?.videos || [])]) md.add(m.filename);
+      cm[c.id] = { sh: c.srcHash, th: cur ? textHash(cur.content) : null, md: [...md] };
     }
     lifelogState().entries[id] = {
       sh: src.srcHash,
       th: textHash(finalEntry.content),
       ph: [...seenPhotos],
+      vd: [...seenVideos],
       cm,
       tr: src.thread?.id || null,
     };
@@ -522,21 +549,57 @@ const DayOneImport = (() => {
     const uploaded = newPhotos.length ? await uploadPhotos(newPhotos, createdAt) : [];
     uploaded.forEach(p => seen.add(p.filename));
 
+    // 影片：同一套「只補新的」規則
+    const seenV = new Set(snap ? (snap.vd || []) : (summary.has_videos ? (src.videos || []).map(v => v.identifier) : []));
+    const newVideos = (src.videos || []).filter(v => !seenV.has(v.identifier));
+    const uploadedV = newVideos.length ? await uploadVideos(newVideos, createdAt) : [];
+    uploadedV.forEach(v => seenV.add(v.filename));
+
+    // 評論：全新的評論（連附件）先準備好；已有的評論只補 Lifelog 新增的附件
+    const preparedNew = new Map();
+    const addedMedia  = new Map();
+    for (const c of src.comments || []) {
+      const s = snap?.cm?.[c.id];
+      if (!s) { preparedNew.set(c.id, c); continue; }
+      const done = new Set(s.md || []);
+      const extra = {
+        photos: await uploadPhotos((c.srcPhotos || []).filter(p => !done.has(p.identifier)), createdAt),
+        videos: await uploadVideos((c.srcVideos || []).filter(v => !done.has(v.identifier)), createdAt),
+      };
+      if (extra.photos.length || extra.videos.length) addedMedia.set(c.id, extra);
+    }
+    // 還沒有匯入紀錄時（以前的版本匯入的），評論已經存在就不要重傳附件
+    const existingIds = snap ? new Set() : new Set(((await EntryManager.getEntryFresh(id)).comments || []).map(c => c.id));
+    for (const [cid, c] of preparedNew) {
+      preparedNew.set(cid, existingIds.has(cid) ? stripComment(c) : await withCommentMedia(c, createdAt));
+    }
+
     const deletedHere = new Set(_plan.commentDeletions.filter(d => d.entryId === id && _decisions.has(d.key)).map(d => d.commentId));
     const newTr = src.thread?.id || null;
 
     const { entry: finalEntry, changed } = await EntryManager.applyImportChanges(id, entry => {
       let ch = false;
-      // 新照片
+      // 新照片、新影片
       const names = new Set(entry.photos.map(p => p.filename));
       for (const p of uploaded) if (!names.has(p.filename)) { entry.photos.push(p); ch = true; }
+      entry.videos = entry.videos || [];
+      const vnames = new Set(entry.videos.map(v => v.filename));
+      for (const v of uploadedV) if (!vnames.has(v.filename)) { entry.videos.push(v); ch = true; }
+      // 已有評論的新附件
+      for (const [cid, extra] of addedMedia) {
+        const cur = entry.comments.find(x => x.id === cid);
+        if (!cur) continue; // 殿下刪掉了這則評論
+        if (extra.photos.length) cur.photos = [...(cur.photos || []), ...extra.photos];
+        if (extra.videos.length) cur.videos = [...(cur.videos || []), ...extra.videos];
+        ch = true;
+      }
 
       // 評論：新的補上；殿下勾選的修改套用；殿下勾選的刪除移除
       for (const c of src.comments || []) {
         const s = snap?.cm?.[c.id];
         const cur = entry.comments.find(x => x.id === c.id);
         if (!s) {
-          if (!cur) { entry.comments.push(stripComment(c)); ch = true; }
+          if (!cur) { entry.comments.push(preparedNew.get(c.id)); ch = true; }
         } else if (cur && c.srcHash !== s.sh && _decisions.has('c:' + c.id)) {
           cur.content = c.content;
           cur.updated_at = c.updated_at;
@@ -574,12 +637,14 @@ const DayOneImport = (() => {
 
     // 殿下勾選刪掉、或在 Lifelog 刪掉但殿下保留的評論，都記成「看過了」
     const nextSnapSrc = { ...src, comments: src.comments || [] };
-    recordSnapshot(id, nextSnapSrc, finalEntry, seen, snap);
+    recordSnapshot(id, nextSnapSrc, finalEntry, seen, seenV, snap);
     for (const d of _plan.commentDeletions) {
       if (d.entryId === id) lifelogState().entries[id].cm[d.commentId] = { gone: true };
     }
 
-    if (newPhotos.length && uploaded.length < newPhotos.length && !changed) return 'no-photos';
+    if ((newPhotos.length && uploaded.length < newPhotos.length) || (newVideos.length && uploadedV.length < newVideos.length)) {
+      if (!changed) return 'no-photos';
+    }
     return changed ? 'updated' : 'skip';
   }
 
@@ -678,11 +743,19 @@ const DayOneImport = (() => {
           const yearMonth = createdAt.slice(0, 7);
           const compressed = await compressForImport(file);
           const driveId = await Drive.uploadPhoto(compressed, yearMonth);
-          photos.push({
+          const photo = {
             drive_file_id: driveId,
             filename: file.name,
             taken_at: p.date ? toLocal(p.date) : null,
-          });
+          };
+          // 原況照片：把那幾秒的小影片也傳上去，掛在這張照片身上（傳失敗就當一般照片）
+          if (p.live) {
+            try {
+              const liveFile = await extractVideo({ identifier: p.live });
+              if (liveFile) photo.live_video_id = await Drive.uploadVideo(liveFile, yearMonth);
+            } catch (err) { console.warn('[Import] 原況照片的影片上傳失敗（保留照片）:', err); }
+          }
+          photos.push(photo);
         }
       } catch (err) {
         console.warn('[Import] 照片上傳失敗（略過）:', err);
@@ -750,7 +823,7 @@ const DayOneImport = (() => {
         if (file) {
           const yearMonth = createdAt.slice(0, 7);
           const driveId = await Drive.uploadVideo(file, yearMonth);
-          videos.push({ drive_file_id: driveId, filename: file.name });
+          videos.push({ drive_file_id: driveId, filename: file.name, size: file.size });
         }
       } catch (err) {
         console.warn('[Import] 影片上傳失敗（略過）:', err);
@@ -855,7 +928,7 @@ const DayOneImport = (() => {
   function parseLifelogJSON(text) {
     return JSON.parse(
       text
-        .replace(/"(id|noteID|parentID)"\s*:\s*(\d{15,})/g, '"$1":"$2"')
+        .replace(/"(id|noteID|parentID|commentID)"\s*:\s*(\d{15,})/g, '"$1":"$2"')
         .replace(/"tags"\s*:\s*\[([^\]]*)\]/g, (m, inner) => '"tags":[' + inner.replace(/\d{15,}/g, '"$&"') + ']')
     );
   }
@@ -982,7 +1055,20 @@ const DayOneImport = (() => {
     };
 
     const tagName = new Map(tagRows.filter(t => !t.deletedTime).map(t => [String(t.id), t.name]));
-    const mediasByNote   = groupBy(medias.filter(m => !m.deletedTime && m.noteID), 'noteID');
+    // 附件：有 commentID 的是放在評論裡的，其餘屬於日記本身
+    const liveMedias       = medias.filter(m => !m.deletedTime && m.noteID);
+    const mediasByNote     = groupBy(liveMedias.filter(m => !m.commentID), 'noteID');
+    const mediasByComment  = groupBy(liveMedias.filter(m => m.commentID), 'commentID');
+    // type 0＝照片、1＝影片、3＝原況照片（照片＋幾秒小影片，subUrl 是那段影片）、5＝大頭貼（略過）
+    const base = u => String(u || '').split('/').pop();
+    const sortMedia = list => [...list].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0) || a.createTime - b.createTime);
+    const toPhotos = list => sortMedia(list.filter(m => (m.type === 0 || m.type === 3) && m.url)).map(m => ({
+      identifier: base(m.url),
+      date: usToISO(m.createTime),
+      ...(m.type === 3 && m.subUrl ? { live: base(m.subUrl) } : {}),
+    }));
+    const toVideos = list => sortMedia(list.filter(m => m.type === 1 && m.url)).map(m => ({ identifier: base(m.url) }));
+    const isOther = m => ![0, 1, 3, 5].includes(m.type);
     const commentsByNote = groupBy(comments.filter(c => !c.deletedTime && c.noteID), 'noteID');
 
     const entries = [];
@@ -1003,7 +1089,7 @@ const DayOneImport = (() => {
       const title = firstLine.replace(/^#{1,6}\s+/, '').replace(/[*_~`\\]/g, '').trim() || '未命名日記串';
       threads.set(h.id, { id: 'thll' + h.id, title: title.slice(0, 60), created_at: toLocal(usToISO(h.createTime)) });
       const hasMore = rest.join('\n').trim()
-        || (mediasByNote.get(h.id) || []).some(m => m.type === 0)
+        || (mediasByNote.get(h.id) || []).some(m => [0, 1, 3].includes(m.type))
         || (commentsByNote.get(h.id) || []).length;
       // 沒標成串頭、卻有人回在它底下的一般日記，本身一定是一篇完整日記
       if (hasMore || !h.isThreadHeader) headerIsEntry.add(h.id);
@@ -1021,30 +1107,32 @@ const DayOneImport = (() => {
         .sort((a, b) => a.createTime - b.createTime)
         .map(c => {
           const content = deltaToMarkdown(c.content);
+          const cm = mediasByComment.get(c.id) || [];
+          otherMedia += cm.filter(isOther).length;
           return {
             id: 'll' + c.id,
             content,
             created_at: toLocal(usToISO(c.createTime)),
             updated_at: toLocal(usToISO(c.updateTime || c.createTime)),
             srcHash: textHash(content),
+            srcPhotos: toPhotos(cm),   // 評論的附件：匯入時才上傳，換成 photos/videos
+            srcVideos: toVideos(cm),
           };
         })
-        .filter(c => c.content.trim());
+        .filter(c => c.content.trim() || c.srcPhotos.length || c.srcVideos.length);
 
       // 屬於哪個串：子篇看 parentID，有內容的串頭就是自己
       const threadKey = threads.has(n.id) ? n.id
                       : (n.parentID && liveIds.has(n.parentID) && threads.has(n.parentID)) ? n.parentID
                       : null;
 
-      // 照片（type 0）。type 5 是大頭貼，其他類型（影片/語音）目前不支援，只計數提醒
+      // 照片（含原況照片）、影片；語音等其他類型目前不支援，只計數提醒
       const noteMedias = mediasByNote.get(n.id) || [];
-      const photos = noteMedias
-        .filter(m => m.type === 0 && m.url)
-        .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0) || a.createTime - b.createTime)
-        .map(m => ({ identifier: m.url.split('/').pop(), date: usToISO(m.createTime) }));
-      otherMedia += noteMedias.filter(m => m.type !== 0 && m.type !== 5).length;
+      const photos = toPhotos(noteMedias);
+      const videos = toVideos(noteMedias);
+      otherMedia += noteMedias.filter(isOther).length;
 
-      if (!text.trim() && !photos.length && !comments.length) { skippedEmpty++; continue; }
+      if (!text.trim() && !photos.length && !videos.length && !comments.length) { skippedEmpty++; continue; }
 
       // 地點：address 是「新北市-淡水區-竿蓁里」這種用連字號分層的字串
       let location = null;
@@ -1062,7 +1150,7 @@ const DayOneImport = (() => {
         modifiedDate: usToISO(n.updateTime || n.createTime),
         text,
         photos,
-        videos: [],
+        videos,
         tags: (Array.isArray(n.tags) ? n.tags : []).map(id => tagName.get(String(id))).filter(Boolean),
         location,
         comments,

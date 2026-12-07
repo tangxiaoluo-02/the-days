@@ -145,7 +145,13 @@ const Drive = (() => {
     return uploadFile(name, blob, 'application/json', folderId);
   }
 
+  // Google 官方建議 5MB 以上的檔案改用「分段上傳」（resumable）：
+  // 一次送一段，某段失敗只重送那一段，大影片（幾百 MB）才傳得穩
+  const RESUMABLE_THRESHOLD = 5 * 1024 * 1024;
+  const CHUNK_SIZE = 8 * 1024 * 1024; // 必須是 256KB 的倍數
+
   async function uploadFile(name, blob, mimeType, folderId) {
+    if (blob.size > RESUMABLE_THRESHOLD) return uploadResumable(name, blob, mimeType, folderId);
     const metadata = { name, parents: [folderId] };
     const form = new FormData();
     form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
@@ -159,6 +165,57 @@ const Drive = (() => {
     });
     if (!resp.ok) throw new Error(`Upload failed: ${resp.status}`);
     return resp.json();
+  }
+
+  async function uploadResumable(name, blob, mimeType, folderId) {
+    const type = mimeType || blob.type || 'application/octet-stream';
+    let token = await Auth.getToken();
+    const start = await fetch(`${UPLOAD}/files?uploadType=resumable&fields=id,name,size`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': type,
+        'X-Upload-Content-Length': String(blob.size),
+      },
+      body: JSON.stringify({ name, parents: [folderId] }),
+    });
+    if (!start.ok) throw new Error(`Upload start failed: ${start.status}`);
+    const sessionUrl = start.headers.get('Location');
+    if (!sessionUrl) throw new Error('Upload start failed: no session');
+
+    let offset = 0;
+    while (offset < blob.size) {
+      const end = Math.min(offset + CHUNK_SIZE, blob.size);
+      let resp, lastErr;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          token = await Auth.getToken();
+          resp = await fetch(sessionUrl, {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Range': `bytes ${offset}-${end - 1}/${blob.size}`,
+            },
+            body: blob.slice(offset, end),
+          });
+          if (resp.ok || resp.status === 308) break;
+          lastErr = new Error(`Upload chunk failed: ${resp.status}`);
+          if (resp.status < 500 && resp.status !== 429) { lastErr.fatal = true; throw lastErr; } // 不是暫時性錯誤，重試也沒用
+        } catch (e) {
+          if (e.fatal) throw e;
+          lastErr = e;
+          resp = null;
+        }
+        await new Promise(r => setTimeout(r, 1000 * 2 ** attempt)); // 1、2、4、8 秒後重試
+      }
+      if (!resp || !(resp.ok || resp.status === 308)) throw lastErr || new Error('Upload chunk failed');
+      if (resp.ok) return resp.json(); // 最後一段：上傳完成
+      // 308：Google 告訴我們目前收到哪裡，從那裡接著傳
+      const range = resp.headers.get('Range');
+      offset = range ? Number(range.split('-')[1]) + 1 : end;
+    }
+    throw new Error('Upload ended unexpectedly');
   }
 
   async function updateFile(fileId, blob, mimeType) {
@@ -205,11 +262,12 @@ const Drive = (() => {
     return uploaded.id;
   }
 
-  async function getVideoUrl(fileId) {
-    return getPhotoUrl(fileId); // 下載+快取邏輯跟檔案類型無關，直接沿用
+  // 大影片（opts.noPersist）不存進手機的離線快取，免得幾百 MB 塞爆瀏覽器空間
+  async function getVideoUrl(fileId, opts = {}) {
+    return getPhotoUrl(fileId, opts); // 下載+快取邏輯跟檔案類型無關，直接沿用
   }
 
-  async function getPhotoUrl(fileId) {
+  async function getPhotoUrl(fileId, opts = {}) {
     // 1. 記憶體快取
     if (photoCache.has(fileId)) return photoCache.get(fileId);
     // 2. IndexedDB 持久快取
@@ -221,7 +279,7 @@ const Drive = (() => {
     }
     // 3. 從 Drive 下載，並存入快取
     const blob = await reqMedia(`${BASE}/files/${fileId}?alt=media`);
-    idbPut(fileId, blob); // 存入 IndexedDB（非同步，不等待）
+    if (!opts.noPersist) idbPut(fileId, blob); // 存入 IndexedDB（非同步，不等待）
     const url = URL.createObjectURL(blob);
     photoCache.set(fileId, url);
     return url;

@@ -372,6 +372,9 @@ const App = (() => {
     document.getElementById('lightbox-backdrop').addEventListener('click', closeLightbox);
     document.getElementById('lightbox-prev').addEventListener('click', () => lightboxNav(-1));
     document.getElementById('lightbox-next').addEventListener('click', () => lightboxNav(1));
+    document.getElementById('lightbox-live-btn').addEventListener('click', e => { e.stopPropagation(); playLive(); });
+    document.getElementById('lightbox-live').addEventListener('ended', stopLive);
+    document.getElementById('lightbox-img').addEventListener('click', () => { if (lightboxLives[lightboxIdx]) playLive(); });
     document.addEventListener('keydown', (e) => {
       const lb = document.getElementById('lightbox');
       if (lb.classList.contains('hidden')) return;
@@ -528,33 +531,18 @@ const App = (() => {
     // 照片
     const photosEl = document.getElementById('view-photos');
     photosEl.innerHTML = '';
-    const urls = [];
-    for (let i = 0; i < entry.photos.length; i++) {
-      const photo = entry.photos[i];
-      const img   = document.createElement('img');
-      img.className = 'view-photo';
-      img.alt = `照片 ${i + 1}`;
-      img.style.background = 'var(--surface-2)';
-      Drive.getPhotoUrl(photo.drive_file_id).then(url => {
-        img.src = url;
-        urls[i] = url;
-      });
-      img.addEventListener('click', () => openLightbox(urls, i));
-      photosEl.appendChild(img);
-    }
+    const urls  = [];
+    const lives = entry.photos.map(p => p.live_video_id || null);
+    entry.photos.forEach((photo, i) => {
+      const el = makePhotoThumb(photo, 'view-photo', url => { urls[i] = url; });
+      el.addEventListener('click', () => openLightbox(urls, i, lives));
+      photosEl.appendChild(el);
+    });
 
-    // 影片
+    // 影片（大影片會變成「點我載入」）
     const videosEl = document.getElementById('view-videos');
     videosEl.innerHTML = '';
-    for (const video of entry.videos || []) {
-      const el = document.createElement('video');
-      el.className = 'view-video';
-      el.controls = true;
-      el.playsInline = true;
-      el.style.background = '#000';
-      Drive.getVideoUrl(video.drive_file_id).then(url => { el.src = url; });
-      videosEl.appendChild(el);
-    }
+    for (const video of entry.videos || []) videosEl.appendChild(makeVideoEl(video));
 
     renderViewThread(entry);
     renderViewComments(entry);
@@ -703,7 +691,106 @@ const App = (() => {
   //  評論（查看視窗最下方）
   // ════════════════════════
   // 還沒送出的評論草稿：關掉視窗、切到別篇再回來都還在，只有真正存到雲端成功才清掉
-  const commentDrafts = new Map();
+  // （文字和選好的附件檔案都一樣）
+  const commentDrafts = new Map();     // entryId → 文字
+  const commentDraftFiles = new Map(); // entryId → File[]
+  // 已經上傳成功的檔案記起來：萬一後面某個檔案失敗、殿下按重試，前面成功的不用重傳一次
+  const uploadedCommentFiles = new WeakMap();
+
+  // 把評論要附的檔案一個個上傳到 Drive（照片先壓縮；影片原檔），全部成功才回傳
+  async function uploadCommentFiles(entry, files) {
+    const ym = (entry.created_at || toLocalISOString(new Date())).slice(0, 7);
+    const photos = [], videos = [];
+    for (const f of files) {
+      let done = uploadedCommentFiles.get(f);
+      if (!done) {
+        if (f.type.startsWith('video/')) {
+          const id = await Drive.uploadVideo(f, ym);
+          done = { kind: 'video', item: { drive_file_id: id, filename: f.name, size: f.size } };
+        } else {
+          const small = await Editor.compressImage(f);
+          const id = await Drive.uploadPhoto(small, ym);
+          done = { kind: 'photo', item: { drive_file_id: id, filename: small.name } };
+        }
+        uploadedCommentFiles.set(f, done);
+      }
+      (done.kind === 'video' ? videos : photos).push(done.item);
+    }
+    return { photos, videos };
+  }
+
+  // 附件編輯區：📎 加照片／影片、預覽、✕ 移除。existing = 評論原本就有的附件（編輯時用）
+  function makeAttachEditor(files, existing = { photos: [], videos: [] }, onChange) {
+    const kept = { photos: [...(existing.photos || [])], videos: [...(existing.videos || [])] };
+    const box = document.createElement('div');
+    box.className = 'comment-attach';
+    const list = document.createElement('div');
+    list.className = 'comment-attach-list';
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*,video/*';
+    input.multiple = true;
+    input.hidden = true;
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'comment-attach-btn';
+    add.title = '附加照片或影片';
+    add.textContent = '📎';
+    add.addEventListener('click', () => input.click());
+    input.addEventListener('change', () => {
+      files.push(...input.files);
+      input.value = '';
+      draw();
+    });
+
+    const chip = (thumb, onRemove) => {
+      const c = document.createElement('div');
+      c.className = 'comment-attach-chip';
+      c.appendChild(thumb);
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'photo-remove';
+      x.textContent = '✕';
+      x.addEventListener('click', () => { onRemove(); draw(); });
+      c.appendChild(x);
+      return c;
+    };
+    const videoIcon = name => {
+      const d = document.createElement('div');
+      d.className = 'comment-attach-video';
+      d.textContent = '🎬';
+      d.title = name || '影片';
+      return d;
+    };
+
+    function draw() {
+      list.innerHTML = '';
+      kept.photos.forEach(p => {
+        const img = document.createElement('img');
+        Drive.getPhotoUrl(p.drive_file_id).then(u => { img.src = u; }).catch(() => {});
+        list.appendChild(chip(img, () => { kept.photos = kept.photos.filter(x => x !== p); }));
+      });
+      kept.videos.forEach(v => {
+        list.appendChild(chip(videoIcon(v.filename), () => { kept.videos = kept.videos.filter(x => x !== v); }));
+      });
+      files.forEach(f => {
+        let thumb;
+        if (f.type.startsWith('video/')) thumb = videoIcon(f.name);
+        else { thumb = document.createElement('img'); thumb.src = URL.createObjectURL(f); }
+        list.appendChild(chip(thumb, () => { files.splice(files.indexOf(f), 1); }));
+      });
+      list.classList.toggle('hidden', !list.children.length);
+      onChange?.();
+    }
+    box.appendChild(list);
+    box.appendChild(input);
+    draw();
+    return {
+      el: box, button: add, kept,
+      hasAny: () => kept.photos.length + kept.videos.length + files.length > 0,
+      setDisabled: v => { add.disabled = v; list.querySelectorAll('button').forEach(b => { b.disabled = v; }); },
+    };
+  }
 
   function renderViewComments(entry) {
     const el = document.getElementById('view-comments');
@@ -718,6 +805,8 @@ const App = (() => {
     for (const c of comments) el.appendChild(renderCommentItem(entry, c));
 
     // 新增評論
+    if (!commentDraftFiles.has(entry.id)) commentDraftFiles.set(entry.id, []);
+    const files = commentDraftFiles.get(entry.id);
     const form = document.createElement('div');
     form.className = 'comment-form';
     const ta = document.createElement('textarea');
@@ -728,27 +817,35 @@ const App = (() => {
     ta.addEventListener('input', () => {
       if (ta.value.trim()) commentDrafts.set(entry.id, ta.value); else commentDrafts.delete(entry.id);
     });
+    const attach = makeAttachEditor(files);
     const send = document.createElement('button');
     send.className = 'btn-primary comment-send';
     send.textContent = '送出';
     send.addEventListener('click', async () => {
       const text = ta.value.trim();
-      if (!text) return;
+      if (!text && !files.length) return;
       send.disabled = ta.disabled = true;
-      send.textContent = '儲存中…';
+      attach.setDisabled(true);
+      send.textContent = files.length ? '上傳中…' : '儲存中…';
       try {
-        const updated = await EntryManager.addComment(entry.id, text);
-        commentDrafts.delete(entry.id);   // 確定存好了才清草稿
+        const media = files.length ? await uploadCommentFiles(entry, files) : {};
+        send.textContent = '儲存中…';
+        const updated = await EntryManager.addComment(entry.id, text, media);
+        commentDrafts.delete(entry.id);      // 確定存好了才清草稿
+        commentDraftFiles.delete(entry.id);
         toast('評論已儲存 ✓', 'success');
         afterCommentChange(updated);
       } catch (e) {
-        toast('評論儲存失敗：' + e.message + '（文字還在，可以再按一次）', 'error');
+        toast('評論儲存失敗：' + e.message + '（文字和附件都還在，可以再按一次）', 'error');
         send.disabled = ta.disabled = false;
+        attach.setDisabled(false);
         send.textContent = '送出';
       }
     });
+    form.appendChild(attach.button);
     form.appendChild(ta);
     form.appendChild(send);
+    el.appendChild(attach.el);
     el.appendChild(form);
   }
 
@@ -774,15 +871,19 @@ const App = (() => {
     const body = document.createElement('div');
     body.className = 'markdown-body comment-body';
     body.innerHTML = Editor.renderMarkdown(c.content || '');
+    const media = renderMediaStrip(c.photos, c.videos);
 
     item.appendChild(head);
     item.appendChild(body);
+    if (media) item.appendChild(media);
 
     editBtn.addEventListener('click', () => {
       const ta = document.createElement('textarea');
       ta.className = 'comment-input';
       ta.value = c.content || '';
       ta.rows = Math.min(8, Math.max(2, ta.value.split('\n').length));
+      const newFiles = [];
+      const attach = makeAttachEditor(newFiles, { photos: c.photos, videos: c.videos });
       const row = document.createElement('div');
       row.className = 'comment-edit-actions';
       const cancel = document.createElement('button');
@@ -791,30 +892,42 @@ const App = (() => {
       const save = document.createElement('button');
       save.className = 'btn-primary';
       save.textContent = '儲存';
+      row.appendChild(attach.button);
       row.appendChild(cancel);
       row.appendChild(save);
       body.replaceWith(ta);
+      media?.remove();
+      ta.after(attach.el);
       actions.classList.add('hidden');
       item.appendChild(row);
       ta.focus();
 
       cancel.addEventListener('click', () => {
         ta.replaceWith(body);
+        attach.el.remove();
+        if (media) body.after(media);
         row.remove();
         actions.classList.remove('hidden');
       });
       save.addEventListener('click', async () => {
         const text = ta.value.trim();
-        if (!text) { toast('評論不能是空的；要刪掉請按「刪除」', 'error'); return; }
+        if (!text && !attach.hasAny()) { toast('評論不能是空的；要刪掉請按「刪除」', 'error'); return; }
         save.disabled = cancel.disabled = ta.disabled = true;
-        save.textContent = '儲存中…';
+        attach.setDisabled(true);
+        save.textContent = newFiles.length ? '上傳中…' : '儲存中…';
         try {
-          const updated = await EntryManager.updateComment(entry.id, c.id, text);
+          const added = newFiles.length ? await uploadCommentFiles(entry, newFiles) : { photos: [], videos: [] };
+          save.textContent = '儲存中…';
+          const updated = await EntryManager.updateComment(entry.id, c.id, text, {
+            photos: [...attach.kept.photos, ...added.photos],
+            videos: [...attach.kept.videos, ...added.videos],
+          });
           toast('評論已更新 ✓', 'success');
           afterCommentChange(updated);
         } catch (e) {
-          toast('儲存失敗：' + e.message, 'error');
+          toast('儲存失敗：' + e.message + '（內容還在，可以再按一次）', 'error');
           save.disabled = cancel.disabled = ta.disabled = false;
+          attach.setDisabled(false);
           save.textContent = '儲存';
         }
       });
@@ -991,30 +1104,66 @@ const App = (() => {
   // ════════════════════════
   //  燈箱
   // ════════════════════════
-  let lightboxUrls = [];
-  let lightboxIdx  = 0;
+  let lightboxUrls  = [];
+  let lightboxLives = [];
+  let lightboxIdx   = 0;
 
-  function openLightbox(urls, idx) {
-    lightboxUrls = urls;
-    lightboxIdx  = idx;
-    document.getElementById('lightbox-img').src = urls[idx];
+  // lives[i]：第 i 張如果是原況照片，放它那段動態影片的 Drive ID；不是就 null
+  function openLightbox(urls, idx, lives = []) {
+    lightboxUrls  = urls;
+    lightboxLives = lives;
+    lightboxIdx   = idx;
     document.getElementById('lightbox').classList.remove('hidden');
-    updateLightboxNav();
+    showLightboxItem();
   }
 
   function closeLightbox() {
+    stopLive();
     document.getElementById('lightbox').classList.add('hidden');
   }
 
   function lightboxNav(dir) {
     lightboxIdx = (lightboxIdx + dir + lightboxUrls.length) % lightboxUrls.length;
-    document.getElementById('lightbox-img').src = lightboxUrls[lightboxIdx];
-    updateLightboxNav();
+    showLightboxItem();
   }
 
-  function updateLightboxNav() {
-    document.getElementById('lightbox-prev').style.display = lightboxUrls.length > 1 ? '' : 'none';
-    document.getElementById('lightbox-next').style.display = lightboxUrls.length > 1 ? '' : 'none';
+  function showLightboxItem() {
+    stopLive();
+    document.getElementById('lightbox-img').src = lightboxUrls[lightboxIdx] || '';
+    const many = lightboxUrls.length > 1;
+    document.getElementById('lightbox-prev').style.display = many ? '' : 'none';
+    document.getElementById('lightbox-next').style.display = many ? '' : 'none';
+    const liveId = lightboxLives[lightboxIdx];
+    document.getElementById('lightbox-live-btn').classList.toggle('hidden', !liveId);
+    if (liveId) playLive(); // 原況照片：一打開就自動動一次，跟手機相簿一樣
+  }
+
+  // ── 原況照片：把動態影片疊在照片上播一次，播完就淡出回到靜態照片 ──
+  let liveToken = 0;
+  function playLive() {
+    const liveId = lightboxLives[lightboxIdx];
+    if (!liveId) return;
+    const token = ++liveToken;
+    const vid = document.getElementById('lightbox-live');
+    const btn = document.getElementById('lightbox-live-btn');
+    btn.classList.add('playing');
+    Drive.getVideoUrl(liveId).then(url => {
+      if (token !== liveToken) return; // 已經切到別張了
+      vid.src = url;
+      vid.currentTime = 0;
+      vid.classList.add('show');
+      return vid.play();
+    }).catch(() => {
+      // 這個瀏覽器播不了（例如舊版瀏覽器不支援 HEVC 格式），就安靜地留在靜態照片
+      if (token === liveToken) stopLive();
+    });
+  }
+  function stopLive() {
+    liveToken++;
+    const vid = document.getElementById('lightbox-live');
+    vid.pause();
+    vid.classList.remove('show');
+    document.getElementById('lightbox-live-btn').classList.remove('playing');
   }
 
   // ════════════════════════
@@ -1046,5 +1195,5 @@ const App = (() => {
     SmartTagPicker.init();
   });
 
-  return { toast, showLoading, hideLoading, refreshCurrentView, viewEntry, closeSearchPage, openSearchWithTag };
+  return { toast, showLoading, hideLoading, refreshCurrentView, viewEntry, closeSearchPage, openSearchWithTag, openLightbox };
 })();

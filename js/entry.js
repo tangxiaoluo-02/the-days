@@ -558,21 +558,34 @@ const EntryManager = (() => {
   }
 
   // ── 評論：新增 ──
-  async function addComment(entryId, content) {
+  // media = { photos:[{drive_file_id,...}], videos:[...] }：呼叫端要先把檔案上傳好（已經有真的 Drive ID）
+  async function addComment(entryId, content, media = {}) {
     const now = toLocalISOString(new Date());
     return _modifyEntry(entryId, entry => {
-      entry.comments.push({ id: uuid(), content, created_at: now, updated_at: now });
+      const c = { id: uuid(), content, created_at: now, updated_at: now };
+      if (media.photos?.length) c.photos = media.photos;
+      if (media.videos?.length) c.videos = media.videos;
+      entry.comments.push(c);
       return entry;
     });
   }
 
   // ── 評論：修改 ──
-  async function updateComment(entryId, commentId, content) {
+  // media 沒給 → 附件維持原樣；有給 → 用新的清單取代（刪掉的就不在清單裡）
+  async function updateComment(entryId, commentId, content, media) {
     return _modifyEntry(entryId, entry => {
       const c = entry.comments.find(c => c.id === commentId);
       if (!c) throw new Error('這則評論已經不存在（可能在別的裝置刪掉了）');
-      entry.comments = entry.comments.map(x => x.id === commentId
-        ? { ...x, content, updated_at: toLocalISOString(new Date()) } : x);
+      entry.comments = entry.comments.map(x => {
+        if (x.id !== commentId) return x;
+        const next = { ...x, content, updated_at: toLocalISOString(new Date()) };
+        if (media) {
+          delete next.photos; delete next.videos;
+          if (media.photos?.length) next.photos = media.photos;
+          if (media.videos?.length) next.videos = media.videos;
+        }
+        return next;
+      });
       return entry;
     });
   }
@@ -790,6 +803,7 @@ const EntryManager = (() => {
     draft.comments = draft.comments || [];
     if (!fn(draft)) return { entry, changed: false };
     draft.has_photos = draft.photos.length > 0;
+    draft.has_videos = (draft.videos || []).length > 0;
     draft.has_links  = hasLinks(draft.content || '');
     draft.word_count = wordCount(draft.content || '');
     draft.comments.sort((a, b) => a.created_at.localeCompare(b.created_at));

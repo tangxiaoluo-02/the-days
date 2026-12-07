@@ -243,6 +243,8 @@ const ThreadPage = (() => {
         row.innerHTML = `<div class="comment-time">💬 ${threadEsc(new Date(cm.created_at).toLocaleString('zh-TW', {
           year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Taipei' }))}</div>
           <div class="markdown-body comment-body">${Editor.renderMarkdown(cm.content || '')}</div>`;
+        const media = renderMediaStrip(cm.photos, cm.videos);
+        if (media) row.appendChild(media);
         c.appendChild(row);
       }
       item.appendChild(c);

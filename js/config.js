@@ -8,7 +8,7 @@ const CONFIG = {
 // ── 目前這份程式碼的版本號（每次發布都要跟 index.html 裡的 ?v= 一起更新，
 //    也要跟 version.txt 內容一致——App.checkForUpdate() 靠比對這兩個值，
 //    偵測「手機加到主畫面」的舊分頁還在跑改版前的程式碼，跳出更新提示）
-const APP_VERSION = '20261208c';
+const APP_VERSION = '20261208d';
 
 // ── 心情選項（手繪插畫，不用系統表情符號）──
 const MOODS = [
@@ -159,6 +159,93 @@ function renderEntryThumbs(entry) {
     Drive.getPhotoUrl(photoId).then(url => { img.src = url; });
     wrap.appendChild(img);
   }
+  return wrap;
+}
+
+// ════════════════════════
+//  照片／影片共用顯示元件（日記本文、編輯器、評論都用同一套）
+// ════════════════════════
+// 超過這個大小的影片不自動下載，改成「點我載入」，免得一打開日記就默默吃掉幾百 MB 流量
+const BIG_VIDEO_BYTES = 60 * 1024 * 1024;
+
+/** 建立一個影片元件。大影片先放「▶ 點我載入」按鈕，點了才下載（而且不存進離線快取）。 */
+function makeVideoEl(video, opts = {}) {
+  const cls = opts.className || 'view-video';
+  const build = url => {
+    const el = document.createElement('video');
+    el.className = cls;
+    el.controls = true;
+    el.playsInline = true;
+    el.preload = 'metadata';
+    if (opts.muted) el.muted = true;
+    el.style.background = '#000';
+    if (url) el.src = url;
+    return el;
+  };
+  if ((video.size || 0) > BIG_VIDEO_BYTES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = cls + ' video-lazy';
+    const mb = Math.round(video.size / 1048576);
+    btn.textContent = `▶ 點我載入影片（${mb} MB）`;
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      btn.disabled = true;
+      btn.textContent = `載入中…（${mb} MB，大檔案請稍候）`;
+      try {
+        const url = await Drive.getVideoUrl(video.drive_file_id, { noPersist: true });
+        const el = build(url);
+        btn.replaceWith(el);
+        el.play?.().catch(() => {});
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = '⚠️ 載入失敗，點我重試';
+      }
+    });
+    return btn;
+  }
+  const el = build();
+  Drive.getVideoUrl(video.drive_file_id).then(url => { el.src = url; }).catch(() => {});
+  return el;
+}
+
+/** 建立一張照片縮圖；原況照片（有 live_video_id）右上角加 LIVE 標記。
+ *  onUrl(url) 會在照片網址拿到時呼叫（給燈箱用）。 */
+function makePhotoThumb(photo, className, onUrl) {
+  const img = document.createElement('img');
+  img.className = className;
+  img.alt = '照片';
+  img.style.background = 'var(--surface-2)';
+  Drive.getPhotoUrl(photo.drive_file_id).then(url => { img.src = url; onUrl?.(url); }).catch(() => {});
+  if (!photo.live_video_id) return img;
+  const wrap = document.createElement('div');
+  wrap.className = 'live-wrap';
+  const badge = document.createElement('span');
+  badge.className = 'live-badge';
+  badge.textContent = '◉ LIVE';
+  wrap.appendChild(img);
+  wrap.appendChild(badge);
+  return wrap;
+}
+
+/** 一組照片＋影片（評論用）。點照片開燈箱，原況照片在燈箱裡會動。沒有附件回傳 null。 */
+function renderMediaStrip(photos = [], videos = []) {
+  if (!photos.length && !videos.length) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'media-strip';
+  if (photos.length) {
+    const grid = document.createElement('div');
+    grid.className = 'media-strip-photos';
+    const urls = [];
+    const lives = photos.map(p => p.live_video_id || null);
+    photos.forEach((p, i) => {
+      const el = makePhotoThumb(p, 'media-strip-photo', url => { urls[i] = url; });
+      el.addEventListener('click', e => { e.stopPropagation(); App.openLightbox(urls, i, lives); });
+      grid.appendChild(el);
+    });
+    wrap.appendChild(grid);
+  }
+  for (const v of videos) wrap.appendChild(makeVideoEl(v, { className: 'media-strip-video' }));
   return wrap;
 }
 

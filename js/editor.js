@@ -503,14 +503,8 @@ const Editor = (() => {
     wrap.className = 'video-preview-wrap';
     wrap.dataset.driveId = video.drive_file_id;
 
-    const el = document.createElement('video');
-    el.className = 'video-preview';
-    el.controls = true;
-    el.muted = true;
-    el.playsInline = true;
-    el.style.background = 'var(--surface-2)';
-    // 懶載入
-    Drive.getVideoUrl(video.drive_file_id).then(url => { el.src = url; });
+    // 大影片在編輯器裡也不自動下載（點了才載入）
+    const el = makeVideoEl(video, { className: 'video-preview', muted: true });
 
     const rm = document.createElement('div');
     rm.className = 'photo-remove';
@@ -704,6 +698,7 @@ const Editor = (() => {
   return {
     open,
     save,
+    compressImage,
     resetTime,
     handlePhotoInput,
     handleVideoInput,
